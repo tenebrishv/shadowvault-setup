@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Lecture capture: the Unit picker no longer shows units from a course whose
+  name is a prefix of the one you picked.** `pickUnit` filtered units with a
+  substring test (`stripped-course-field.includes(course)`) — so choosing
+  "prueba curso" listed "prueba curso 2"'s units too, and "Biología" would
+  pull in every unit of "Biología Cognitiva". Now it normalizes the
+  unit's `course:` link and compares it for equality. A `course:` field is
+  always a single link, so this is a straight `===`.
+
 ## [2.18.0] – 2026-08-26
 
 ### Changed

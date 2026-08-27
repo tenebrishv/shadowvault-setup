@@ -132,11 +132,14 @@ async function pickCourse(tp, helpers) {
 
 async function pickUnit(tp, helpers, course) {
     const unitFiles = await getNotesInFolder(UNIT_FOLDER);
+    // Exact match on the normalized `course:` link, NOT a substring test: a
+    // plain `.includes(course)` let "Biología" pull in every unit of
+    // "Biología Cognitiva II" (and, with the course-qualified names from #58,
+    // "prueba curso" matched "prueba curso 2 – todas"). `course:` is always a
+    // single link, so linkTargetName + `===` is the whole comparison.
     const matchingUnits = unitFiles.filter(file => {
         const cache = app.metadataCache.getFileCache(file);
-        const courseField = cache?.frontmatter?.course;
-        if (!courseField) return false;
-        return String(courseField).replaceAll("[[", "").replaceAll("]]", "").includes(course);
+        return linkTargetName(cache?.frontmatter?.course) === course;
     });
     const picked = await pickOrCreate(tp, helpers, "Unit", matchingUnits.map(f => f.basename));
     if (!picked) return null;

@@ -215,6 +215,40 @@ test("Lecture: a second course's same-named unit gets its own note, not the firs
     ], "and Cognitive Psychology's Unit 1 is left untouched");
 });
 
+test("Lecture: the Unit picker excludes a course whose name is a prefix of another course", async () => {
+    installMockNotice();
+    // "prueba curso" and "prueba curso 2" both exist, each with its own units.
+    // A substring `course.includes("prueba curso")` filter let course 2's units
+    // leak into course 1's picker (the exact vault state from the bug report).
+    const { state } = installMockApp({
+        folders: {
+            "04 - MOCS/Courses": ["prueba curso", "prueba curso 2"],
+            "04 - MOCS/Units": ["prueba curso – todas", "prueba curso – uno", "prueba curso 2 – todas"],
+            "09 - Entities/Agents": ["Dr. Vance"],
+        },
+        files: {
+            "04 - MOCS/Courses/prueba curso.md": { frontmatter: {} },
+            "04 - MOCS/Courses/prueba curso 2.md": { frontmatter: {} },
+            "04 - MOCS/Units/prueba curso – todas.md": { frontmatter: { course: "[[prueba curso]]" } },
+            "04 - MOCS/Units/prueba curso – uno.md": { frontmatter: { course: "[[prueba curso]]" } },
+            "04 - MOCS/Units/prueba curso 2 – todas.md": { frontmatter: { course: "[[prueba curso 2]]" } },
+            "09 - Entities/Agents/Dr. Vance.md": { frontmatter: { tags: "agent/person" } },
+        },
+    });
+    const tp = createMockTp({
+        suggestions: ["prueba curso", "prueba curso – todas", "Dr. Vance"],
+        prompts: ["Intro", "", "", "", ""],
+        templates: ALL_TEMPLATES,
+        vaultState: state,
+    });
+
+    await sourceCaptureLecture(tp, helpers);
+
+    assert.deepEqual(tp._calls.suggesterChoices[1], [
+        "prueba curso – todas", "prueba curso – uno", "➕ Create New",
+    ], "course 2's unit must not appear in course 1's Unit picker");
+});
+
 test("Lecture: picking a unit off the list keeps its existing name, qualified or not", async () => {
     installMockNotice();
     // Vaults captured before #58 hold bare unit names. Picking one must reuse
