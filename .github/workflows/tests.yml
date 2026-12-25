@@ -14,8 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
       - run: node --test
@@ -32,8 +32,21 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
+      # Git for Windows 2.56.1.windows.2 shipped without unzip, which update-vault.sh
+      # needs; 2.98.0 restores it. Remove this step once the runner image has it.
+      # https://github.com/actions/runner-images/issues/15504
+      - name: Add unzip to Git Bash if missing
+        if: runner.os == 'Windows'
+        run: |
+          $target = 'C:\Program Files\Git\usr\bin\unzip.exe'
+          if (-not (Test-Path $target)) {
+            C:\msys64\usr\bin\bash.exe -lc 'pacman -Sy --noconfirm --needed unzip'
+            Copy-Item C:\msys64\usr\bin\unzip.exe $target -ErrorAction Stop
+          }
+          & 'C:\Program Files\Git\bin\bash.exe' -c 'unzip -v | head -1'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - run: node --test "99 - Meta/04 - Tooling/updaterParity.test.mjs"
