@@ -358,9 +358,18 @@ export function zipFiles(zipPath, files) {
   return zipPath;
 }
 
+// The environment for a child shell, without PSModulePath. Under a pwsh terminal
+// (GitHub's Windows runner included) node inherits PowerShell 7's module folders,
+// and powershell.exe 5.1 would then load 7's Archive module and fail to unzip.
+// Each PowerShell rebuilds its own default when the variable is absent.
+function shellEnv(extra) {
+  const inherited = Object.entries(process.env).filter(([k]) => !/^PSModulePath$/i.test(k));
+  return { ...Object.fromEntries(inherited), ...extra };
+}
+
 export function runPs(exe, script, args) {
   const r = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-File", toWin(script), ...args],
-    { encoding: "utf8", timeout: 120000 });
+    { encoding: "utf8", timeout: 120000, env: shellEnv() });
   return { status: r.status, output: (r.stdout + r.stderr).replace(/\r\n/g, "\n") };
 }
 
@@ -384,7 +393,7 @@ export function runUpdater(impl, { vault, zip, dryRun = false, force = false, en
     if (dryRun) args.push("--dry-run");
     if (force) args.push("--force");
   }
-  const r = spawnSync(exe, args, { encoding: "utf8", timeout: 120000, env: { ...process.env, ...env } });
+  const r = spawnSync(exe, args, { encoding: "utf8", timeout: 120000, env: shellEnv(env) });
   return {
     status: r.status,
     stdout: (r.stdout || "").replace(/\r\n/g, "\n"),
