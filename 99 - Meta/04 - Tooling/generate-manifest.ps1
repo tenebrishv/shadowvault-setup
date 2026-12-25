@@ -9,6 +9,12 @@ Dev-machine-only tool, run as part of cutting a release (see the release checkli
 in 99 - Meta/01 - Documentation/UPDATING.md). The include-list below is the single
 source of truth for what counts as "framework" vs user content.
 
+Paths and hashes come from git blobs, never from the working copy: GitHub builds
+the release zip from the commit, and a Windows checkout can hold CRLF where the
+commit holds LF. By default it describes HEAD, and refuses to run while framework
+files have uncommitted changes, because the manifest would leave those out. Either
+commit first, or say which content is meant with -Staged or -Ref.
+
 File classes:
   core   — framework machinery; the updater backs up user-modified copies, then overwrites.
   config — user-adjustable settings (.obsidian json/css); the updater never overwrites
@@ -16,6 +22,11 @@ File classes:
 
 .EXAMPLE
 powershell -File "99 - Meta/04 - Tooling/generate-manifest.ps1" -Version 2.3.0
+Describe HEAD.
+
+.EXAMPLE
+powershell -File "99 - Meta/04 - Tooling/generate-manifest.ps1" -Version 2.3.0 -Staged
+Describe the staged content, so the manifest can go into the same commit as it.
 #>
 [CmdletBinding()]
 param(
@@ -23,153 +34,229 @@ param(
     # "## [X.Y.Z]" heading in CHANGELOG.md.
     [string]$Version,
     # Vault root. Defaults to two levels above this script.
-    [string]$VaultPath
+    [string]$VaultPath,
+    # Commit, tag or tree to describe. Naming one also accepts that uncommitted
+    # changes are left out; they are listed as a warning.
+    [string]$Ref,
+    # Describe the git index: the commit about to be made. Unstaged changes are
+    # left out and listed as a warning.
+    [switch]$Staged,
+    # Where to write. Defaults to framework-manifest.json at the vault root.
+    [string]$OutPath
 )
 
 $ErrorActionPreference = 'Stop'
+$ManifestName = 'framework-manifest.json'
 
+if ($Staged -and $Ref) { throw 'Use either -Staged or -Ref, not both.' }
 if (-not $VaultPath) {
     $VaultPath = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 }
 $VaultPath = (Resolve-Path -LiteralPath $VaultPath).Path
+if (-not $OutPath) { $OutPath = Join-Path $VaultPath $ManifestName }
+$OutPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutPath)
+
+# --- Git access --------------------------------------------------------------
+# Git's output is read as raw bytes: a PowerShell pipeline decodes native output
+# as text, which corrupts binary blobs and non-ASCII paths.
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+
+function Start-Git([string]$arguments, [bool]$withInput) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = 'git'
+    # core.safecrlf only silences line-ending warnings from the diffs below.
+    $info.Arguments = "-c core.safecrlf=false $arguments"
+    $info.WorkingDirectory = $VaultPath
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardInput = $withInput
+    return [System.Diagnostics.Process]::Start($info)
+}
+
+function Read-GitBytes([string]$arguments) {
+    $process = Start-Git $arguments $false
+    $buffer = New-Object System.IO.MemoryStream
+    $process.StandardOutput.BaseStream.CopyTo($buffer)
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "git $arguments failed (exit code $($process.ExitCode))" }
+    return , $buffer.ToArray()
+}
+
+function Read-GitText([string]$arguments) {
+    return $Utf8.GetString((Read-GitBytes $arguments))
+}
+
+# For -z output: NUL-separated, so no path is ever quoted.
+function Read-GitList([string]$arguments) {
+    return @((Read-GitText $arguments).Split([char]0) | Where-Object { $_ })
+}
+
+# Not just any folder inside a repository: a plain copy of the vault nested in
+# another repository would otherwise be described by that repository.
+$isRepoRoot = $false
+if (Test-Path -LiteralPath (Join-Path $VaultPath '.git')) {
+    $isRepoRoot = -not (Read-GitText 'rev-parse --show-prefix').Trim()
+}
+if (-not $isRepoRoot) {
+    throw "The manifest is built from committed content, and $VaultPath is not the root of a git repository."
+}
+
+if ($Staged) {
+    $source = 'the staged content'
+    $tree = (Read-GitText 'write-tree').Trim()
+} else {
+    $source = $Ref
+    if (-not $source) { $source = 'HEAD' }
+    if ($source -match '["\s]' -or $source.StartsWith('-')) { throw "Not a valid -Ref: $source" }
+    $tree = (Read-GitText "rev-parse --verify `"$source^{tree}`"").Trim()
+}
+
+# path -> blob id, for everything in the tree
+$blobs = @{}
+foreach ($line in (Read-GitList "ls-tree -r -z --full-tree $tree")) {
+    # "<mode> <type> <id>`t<path>"
+    $meta, $path = $line.Split([char[]]"`t", 2)
+    $mode, $type, $id = $meta.Split(' ')
+    if ($type -eq 'blob' -and $mode -ne '120000') { $blobs[$path] = $id }
+}
 
 if (-not $Version) {
-    $changelog = Join-Path $VaultPath 'CHANGELOG.md'
-    if (-not (Test-Path -LiteralPath $changelog)) {
-        throw "No -Version given and CHANGELOG.md not found at $changelog"
+    if (-not $blobs.ContainsKey('CHANGELOG.md')) {
+        throw "No -Version given and there is no CHANGELOG.md in $source"
     }
-    foreach ($line in [System.IO.File]::ReadAllLines($changelog)) {
-        if ($line -match '^## \[(\d+\.\d+\.\d+)\]') {
-            $Version = $Matches[1]
-            break
-        }
-    }
-    if (-not $Version) { throw 'Could not find a "## [X.Y.Z]" heading in CHANGELOG.md' }
+    $changelog = Read-GitText "cat-file blob $($blobs['CHANGELOG.md'])"
+    if ($changelog -match '(?m)^## \[(\d+\.\d+\.\d+)\]') { $Version = $Matches[1] }
+    if (-not $Version) { throw "Could not find a `"## [X.Y.Z]`" heading in CHANGELOG.md in $source" }
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "Version must be X.Y.Z (got: $Version)"
 }
 
-function Get-RelPath([string]$fullPath) {
-    return $fullPath.Substring($VaultPath.Length + 1) -replace '\\', '/'
-}
-
 # --- Include-list ------------------------------------------------------------
-# $entries: relative path (forward slashes) -> class
+# Files the framework always ships.
+$expected = [ordered]@{
+    # Curated MOC dashboards (the rest of 04 - MOCS is user content)
+    '04 - MOCS/Home.md' = 'core'
+    '04 - MOCS/Entities.md' = 'core'
+    # Root docs. LICENSE/NOTICE/THIRD-PARTY-NOTICES must ship: both our own licence
+    # and the bundled plugins' licences require their notices to travel with copies.
+    'README.md' = 'core'
+    'CHANGELOG.md' = 'core'
+    'LICENSE' = 'core'
+    'NOTICE' = 'core'
+    'THIRD-PARTY-NOTICES.md' = 'core'
+    # .obsidian is an explicit whitelist: plugin code is core, settings are config.
+    # Never shipped: workspace*.json, graph.json (view state), obsidian-git/data.json
+    # (device auth/state) — all gitignored for the same reason.
+    '.obsidian/app.json' = 'config'
+    '.obsidian/appearance.json' = 'config'
+    '.obsidian/community-plugins.json' = 'config'
+    '.obsidian/core-plugins.json' = 'config'
+    '.obsidian/hotkeys.json' = 'config'
+    '.obsidian/templates.json' = 'config'
+}
+
+# The class of a framework file, or $null for a path the updater must not touch.
+function Get-FrameworkClass([string]$path) {
+    # The manifest never lists itself; the updater always replaces it last.
+    if ($path -eq $ManifestName) { return $null }
+    if ($expected.Contains($path)) { return $expected[$path] }
+    # Folder scaffolding: content folders ship empty. .claude is agent tooling
+    # whose worktrees hold full vault copies.
+    if ($path -match '(^|/)\.gitkeep$' -and $path -notmatch '(^|/)\.claude/') { return 'core' }
+    # 05 - Backups holds per-vault update backups, never shipped
+    if ($path -like '99 - Meta/05 - Backups/*') { return $null }
+    if ($path -like '99 - Meta/*' -or $path -like '08 - Nexus/*') { return 'core' }
+    if ($path -match '^\.obsidian/snippets/[^/]+\.css$') { return 'config' }
+    # LICENSE ships with the plugin code it covers — MIT/ISC require the
+    # notice to accompany copies, GPL/AGPL require the licence text itself.
+    if ($path -match '^\.obsidian/plugins/[^/]+/(main\.js|manifest\.json|styles\.css|LICENSE)$') { return 'core' }
+    if ($path -match '^\.obsidian/plugins/([^/]+)/data\.json$' -and $Matches[1] -ne 'obsidian-git') { return 'config' }
+    return $null
+}
+
+# relative path (forward slashes) -> class
 $entries = @{}
-
-function Add-Entry([string]$relPath, [string]$class) {
-    $full = Join-Path $VaultPath ($relPath -replace '/', '\')
-    if (Test-Path -LiteralPath $full -PathType Leaf) {
-        $entries[$relPath] = $class
-    } else {
-        Write-Warning "Include-list path missing on disk, skipped: $relPath"
-    }
+foreach ($path in $blobs.Keys) {
+    $class = Get-FrameworkClass $path
+    if ($class) { $entries[$path] = $class }
+}
+foreach ($path in $expected.Keys) {
+    if (-not $blobs.ContainsKey($path)) { Write-Warning "Include-list path missing in ${source}, skipped: $path" }
 }
 
-function Add-Tree([string]$relDir, [string]$class, [string[]]$excludePrefixes) {
-    $full = Join-Path $VaultPath ($relDir -replace '/', '\')
-    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
-        Write-Warning "Include-list folder missing on disk, skipped: $relDir"
-        return
+# --- Content the manifest would leave out ------------------------------------
+$changed = @(Read-GitList "diff --name-only --no-renames --no-ext-diff -z $tree --")
+$changed += @(Read-GitList 'ls-files --others --exclude-standard -z')
+# A change can be staged and already undone on disk; the next commit still has it.
+if (-not $Staged) { $changed += @(Read-GitList "diff --cached --name-only --no-renames --no-ext-diff -z $tree --") }
+$leftOut = @($changed | Sort-Object -Unique | Where-Object { Get-FrameworkClass $_ })
+if ($leftOut.Count -gt 0) {
+    $list = ($leftOut | ForEach-Object { "  $_" }) -join "`n"
+    if (-not $Staged -and -not $Ref) {
+        Write-Host "These framework files differ from HEAD, so the manifest would not describe them:`n$list"
+        Write-Host 'Commit them first; or stage what belongs to the release and pass -Staged; or pass -Ref HEAD to leave them out.'
+        throw 'Uncommitted framework changes; no manifest written.'
     }
-    Get-ChildItem -LiteralPath $full -Recurse -File -Force | ForEach-Object {
-        $rel = Get-RelPath $_.FullName
-        foreach ($prefix in $excludePrefixes) {
-            if ($rel -like "$prefix*") { return }
-        }
-        $entries[$rel] = $class
-    }
+    Write-Warning "Framework files that differ from ${source}, left out as they are on disk:`n$list"
 }
 
-# Framework trees (05 - Backups holds per-vault update backups, never shipped)
-Add-Tree '99 - Meta' 'core' @('99 - Meta/05 - Backups/')
-Add-Tree '08 - Nexus' 'core' @()
-
-# Curated MOC dashboards (the rest of 04 - MOCS is user content)
-Add-Entry '04 - MOCS/Home.md' 'core'
-Add-Entry '04 - MOCS/Entities.md' 'core'
-
-# Root docs. LICENSE/NOTICE/THIRD-PARTY-NOTICES must ship: both our own licence
-# and the bundled plugins' licences require their notices to travel with copies.
-Add-Entry 'README.md' 'core'
-Add-Entry 'CHANGELOG.md' 'core'
-Add-Entry 'LICENSE' 'core'
-Add-Entry 'NOTICE' 'core'
-Add-Entry 'THIRD-PARTY-NOTICES.md' 'core'
-
-# Folder scaffolding: every .gitkeep in the vault (content folders ship empty).
-# Skip .git (repo internals) and .claude (gitignored agent tooling, whose
-# worktrees hold full vault copies that would double every .gitkeep otherwise).
-Get-ChildItem -LiteralPath $VaultPath -Recurse -File -Force -Filter '.gitkeep' |
-    Where-Object { $_.FullName -notmatch '\\\.(git|claude)\\' } |
-    ForEach-Object { $entries[(Get-RelPath $_.FullName)] = 'core' }
-
-# .obsidian: explicit whitelist. Plugin code is core; settings are config.
-# Never shipped: workspace*.json, graph.json (view state), obsidian-git/data.json
-# (device auth/state) — all gitignored for the same reason.
-foreach ($name in @('app.json', 'appearance.json', 'community-plugins.json',
-                    'core-plugins.json', 'hotkeys.json', 'templates.json')) {
-    Add-Entry ".obsidian/$name" 'config'
-}
-$snippetsDir = Join-Path $VaultPath '.obsidian\snippets'
-if (Test-Path -LiteralPath $snippetsDir) {
-    Get-ChildItem -LiteralPath $snippetsDir -File -Filter '*.css' |
-        ForEach-Object { $entries[(Get-RelPath $_.FullName)] = 'config' }
-}
-$pluginsDir = Join-Path $VaultPath '.obsidian\plugins'
-if (Test-Path -LiteralPath $pluginsDir) {
-    Get-ChildItem -LiteralPath $pluginsDir -Directory | ForEach-Object {
-        $pluginName = $_.Name
-        # LICENSE ships with the plugin code it covers — MIT/ISC require the
-        # notice to accompany copies, GPL/AGPL require the licence text itself.
-        foreach ($name in @('main.js', 'manifest.json', 'styles.css', 'LICENSE')) {
-            $f = Join-Path $_.FullName $name
-            if (Test-Path -LiteralPath $f -PathType Leaf) {
-                $entries[".obsidian/plugins/$pluginName/$name"] = 'core'
-            }
-        }
-        if ($pluginName -ne 'obsidian-git') {
-            $f = Join-Path $_.FullName 'data.json'
-            if (Test-Path -LiteralPath $f -PathType Leaf) {
-                $entries[".obsidian/plugins/$pluginName/data.json"] = 'config'
-            }
-        }
-    }
-}
-
-# The manifest never lists itself; the updater always replaces it last.
-$entries.Remove('framework-manifest.json') | Out-Null
-
-# --- Drift check against git (dev repo only) ---------------------------------
-$gitDir = Join-Path $VaultPath '.git'
-if ((Test-Path -LiteralPath $gitDir) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-    $tracked = @(git -C $VaultPath ls-files)
-    # Tracked files intentionally not distributed to vaults:
-    $repoOnly = @('.gitignore', '.gitattributes', '.github/', 'CONTRIBUTING.md')
-    foreach ($t in $tracked) {
-        if ($entries.ContainsKey($t)) { continue }
-        $isRepoOnly = $false
-        foreach ($r in $repoOnly) {
-            if ($t -eq $r -or $t -like "$r*") { $isRepoOnly = $true; break }
-        }
-        if (-not $isRepoOnly) {
-            Write-Warning "Tracked but NOT in manifest (framework drift?): $t"
-        }
-    }
-    $trackedSet = @{}
-    foreach ($t in $tracked) { $trackedSet[$t] = $true }
-    foreach ($p in $entries.Keys) {
-        if (-not $trackedSet.ContainsKey($p)) {
-            Write-Warning "In manifest but NOT tracked by git (commit it before releasing): $p"
-        }
+# --- Drift check -------------------------------------------------------------
+# Tracked files intentionally not distributed to vaults:
+$repoOnly = @('.gitignore', '.gitattributes', '.github/', 'CONTRIBUTING.md', $ManifestName)
+foreach ($path in ($blobs.Keys | Sort-Object)) {
+    if ($entries.ContainsKey($path)) { continue }
+    if (-not ($repoOnly | Where-Object { $path -eq $_ -or $path -like "$_*" })) {
+        Write-Warning "Tracked but NOT in manifest (framework drift?): $path"
     }
 }
 
 # --- Hash and write -----------------------------------------------------------
-$sorted = $entries.Keys | Sort-Object { $_ } -Culture ''  # ordinal-ish stable sort
-$sorted = [string[]]$sorted
+$sorted = [string[]]@($entries.Keys)
 [Array]::Sort($sorted, [System.StringComparer]::Ordinal)
+
+$hashes = @{}
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+$batch = Start-Git 'cat-file --batch' $true
+$requests = $batch.StandardInput.BaseStream
+$replies = $batch.StandardOutput.BaseStream
+
+function Send-Request([string]$id) {
+    $bytes = $Utf8.GetBytes("$id`n")
+    $requests.Write($bytes, 0, $bytes.Length)
+    $requests.Flush()
+}
+
+function Read-ReplyLine {
+    $bytes = New-Object System.Collections.Generic.List[byte]
+    while (($b = $replies.ReadByte()) -ne 10) {
+        if ($b -lt 0) { throw 'git cat-file ended unexpectedly' }
+        $bytes.Add([byte]$b)
+    }
+    return $Utf8.GetString($bytes.ToArray())
+}
+
+# Windows PowerShell can put a byte-order mark in front of the first line of a
+# child's input. A throwaway request takes it; git answers "missing".
+Send-Request 'warm-up'
+Read-ReplyLine | Out-Null
+
+foreach ($path in $sorted) {
+    Send-Request $blobs[$path]
+    $reply = Read-ReplyLine   # "<id> blob <size>"
+    if ($reply -notmatch ' blob (\d+)$') { throw "Cannot read $path from git: $reply" }
+    $content = New-Object byte[] ([int]$Matches[1])
+    $offset = 0
+    while ($offset -lt $content.Length) {
+        $count = $replies.Read($content, $offset, $content.Length - $offset)
+        if ($count -le 0) { throw "Cannot read $path from git: output ended early" }
+        $offset += $count
+    }
+    $replies.ReadByte() | Out-Null   # newline after the content
+    $hashes[$path] = -join ($sha256.ComputeHash($content) | ForEach-Object { $_.ToString('x2') })
+}
+$requests.Close()
+$batch.WaitForExit()
 
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add('{')
@@ -181,21 +268,17 @@ $lines.Add("  `"generated`": `"$generated`",")
 $lines.Add('  "files": [')
 for ($i = 0; $i -lt $sorted.Count; $i++) {
     $rel = $sorted[$i]
-    $full = Join-Path $VaultPath ($rel -replace '/', '\')
-    $hash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
     $comma = ','
     if ($i -eq $sorted.Count - 1) { $comma = '' }
     # One entry per line, fixed key order — update-vault.sh parses this without jq.
-    $lines.Add("    { `"path`": `"$rel`", `"sha256`": `"$hash`", `"class`": `"$($entries[$rel])`" }$comma")
+    $lines.Add("    { `"path`": `"$rel`", `"sha256`": `"$($hashes[$rel])`", `"class`": `"$($entries[$rel])`" }$comma")
 }
 $lines.Add('  ]')
 $lines.Add('}')
 
-$outPath = Join-Path $VaultPath 'framework-manifest.json'
-[System.IO.File]::WriteAllText($outPath, ($lines -join "`n") + "`n",
-    (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::WriteAllText($OutPath, ($lines -join "`n") + "`n", $Utf8)
 
-Write-Host "Wrote $outPath"
+Write-Host "Wrote $OutPath from $source"
 Write-Host ("  version: {0}   files: {1}  ({2} core, {3} config)" -f $Version, $sorted.Count,
     (@($entries.Values | Where-Object { $_ -eq 'core' })).Count,
     (@($entries.Values | Where-Object { $_ -eq 'config' })).Count)

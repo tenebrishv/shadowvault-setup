@@ -89,6 +89,15 @@ If your vault was installed before this update system existed, there's no instal
 
 ---
 
+## Updating from 2.18.0 or older
+
+Releases from 2.3.0 to 2.18.0 shipped a manifest in which some files had the wrong hash. On your first update after 2.18.0, files you never touched may therefore count as modified:
+
+- **Framework files** get a backup they didn't need, and are then updated correctly.
+- **Settings files** keep your version, and the new one is saved in the backup folder under `_new-config/`. If you never changed that file, copy the new version over by hand; otherwise it stays on the old one.
+
+---
+
 ## Updating via git
 
 If you installed by cloning the repo and are comfortable resolving conflicts yourself, `git pull` remains a valid alternative to the update script. It doesn't understand the core/config split described above, so any local edits to framework files may produce merge conflicts you'll need to resolve by hand.
@@ -100,10 +109,11 @@ If you installed by cloning the repo and are comfortable resolving conflicts you
 - **"Already up to date" but you expected changes** — you're on the latest release; check the [CHANGELOG](../../CHANGELOG.md) to confirm what version you're comparing against.
 - **"No framework-manifest.json in the release zip"** — the *release being installed* predates the manifest system (≤2.2.0); this mostly happens when pointing `-ZipPath`/`--zip-path` at an old zip. Releases from 2.3.0 onward always ship a manifest. (An old *installed* vault is fine — see the bootstrap section above.)
 - **GitHub API rate limit hit** — the script queries the GitHub API to find the latest release; unauthenticated requests are rate-limited per hour. Either wait about an hour and retry, or download the release zip yourself from GitHub and point the script at it with `-ZipPath <file>` / `--zip-path <file>` to skip the API call entirely.
+- **"cannot copy … update stopped"** — a file couldn't be written (often a full disk, missing permissions, or a file in use). The update stops there rather than overwrite a file it couldn't back up. Fix the cause and run it again.
 - **Confirmation prompt every run** — the reminder to close Obsidian appears on every real run (the script can't detect Obsidian itself). Pass `-Yes` / `--yes` to skip it once you know the drill.
 
 ---
 
-*Dev note: releases are cut with `99 - Meta/04 - Tooling/generate-manifest.ps1`, which regenerates `framework-manifest.json` before packaging a zip. End users don't need to run this.*
+*Dev note: releases are cut with `99 - Meta/04 - Tooling/generate-manifest.ps1`, which builds `framework-manifest.json` from committed content, not from the files on disk: stage the release and pass `-Staged` so the manifest goes into the same commit, or commit first. After pushing, `check-release-zip.ps1` confirms that the manifest matches the zip GitHub builds. End users don't need either.*
 
 *Dev note: the updater is implemented twice by hand — `update-vault.ps1` (PowerShell) and `update-vault.sh` (bash) — and the two must stay behaviorally identical. [ADR 0002](../../docs/adr/0002-two-updater-implementations.md) records why both exist (a distributed framework can't assume pwsh on adopters' macOS/Linux machines); read it before proposing to collapse them. The parity harness (`updaterParity.test.mjs`, run via the `updater-test` skill) proves they agree across the full scenario matrix, so any behavioral drift between the two fails a test rather than shipping silently.*

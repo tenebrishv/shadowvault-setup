@@ -5,22 +5,13 @@
 # touching ONLY the framework-owned files listed in framework-manifest.json --
 # never your notes.
 #
-# Close Obsidian before running. How each file is handled:
-#
-#   core files    unmodified -> overwritten with the new version.
-#                 modified by you -> backed up to "99 - Meta/05 - Backups/", then overwritten.
-#   config files  (.obsidian settings) modified by you -> kept as-is; the new
-#                 framework version is saved beside the backups for manual diffing.
-#   deletions     files the framework removed are deleted (backed up first if you
-#                 had modified them).
+# Close Obsidian before running. Files you modified: core files are backed up to
+# "99 - Meta/05 - Backups/" and then overwritten; config files (.obsidian
+# settings) are kept, with the new version saved beside the backups.
 #
 # Full documentation: 99 - Meta/01 - Documentation/UPDATING.md
 #
-# Usage:
-#   bash "99 - Meta/04 - Tooling/update-vault.sh"
-#       Check GitHub for a newer release and apply it.
-#   bash "99 - Meta/04 - Tooling/update-vault.sh" --dry-run
-#       Show what would change without touching anything.
+# Usage: bash "99 - Meta/04 - Tooling/update-vault.sh" [--dry-run]   (--help for more)
 #
 # Requires: curl, unzip, and sha256sum (Linux) or shasum (macOS).
 # Targets bash 3.2 (macOS default) -- no associative arrays, no mapfile.
@@ -131,32 +122,25 @@ version_le() {
     }'
 }
 
+# Stops the run when a copy fails: carrying on after a failed backup would
+# overwrite the only copy of the user's file.
+copy_file() {
+  local src="$1" dest="$2"
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  mkdir -p -- "$(dirname -- "$dest")" || die "cannot create the folder for $dest - update stopped"
+  cp -- "$src" "$dest" || die "cannot copy $src to $dest - update stopped"
+}
+
 install_file() {
-  local relpath="$1" src dest
-  src="$SRC_ROOT/$relpath"
-  dest="$VAULT_PATH/$relpath"
-  if [ "$DRY_RUN" -eq 0 ]; then
-    mkdir -p -- "$(dirname -- "$dest")"
-    cp -- "$src" "$dest"
-  fi
+  copy_file "$SRC_ROOT/$1" "$VAULT_PATH/$1"
 }
 
 backup_local_file() {
-  local relpath="$1" dest
-  dest="$BACKUP_DIR/$relpath"
-  if [ "$DRY_RUN" -eq 0 ]; then
-    mkdir -p -- "$(dirname -- "$dest")"
-    cp -- "$VAULT_PATH/$relpath" "$dest"
-  fi
+  copy_file "$VAULT_PATH/$1" "$BACKUP_DIR/$1"
 }
 
 stash_new_config() {
-  local relpath="$1" dest
-  dest="$BACKUP_DIR/_new-config/$relpath"
-  if [ "$DRY_RUN" -eq 0 ]; then
-    mkdir -p -- "$(dirname -- "$dest")"
-    cp -- "$SRC_ROOT/$relpath" "$dest"
-  fi
+  copy_file "$SRC_ROOT/$1" "$BACKUP_DIR/_new-config/$1"
 }
 
 print_section() {
@@ -384,16 +368,14 @@ main() {
         backup_local_file "$relpath"
       fi
       if [ "$DRY_RUN" -eq 0 ]; then
-        rm -f -- "$localfile"
+        rm -f -- "$localfile" || die "cannot delete $localfile - update stopped"
       fi
       DELETED="${DELETED}${relpath}"$'\n'
     done < <(manifest_lines "$INSTALLED_MANIFEST")
   fi
 
   # --- finalize: install the new manifest last -----------------------------------
-  if [ "$DRY_RUN" -eq 0 ]; then
-    cp -- "$NEW_MANIFEST_FILE" "$INSTALLED_MANIFEST"
-  fi
+  copy_file "$NEW_MANIFEST_FILE" "$INSTALLED_MANIFEST"
 
   # --- report -----------------------------------------------------------------------
   local from_version="none (bootstrap)"
@@ -437,10 +419,11 @@ main() {
   fi
 }
 
-# Run only when executed directly. When sourced (the parity harness's
-# manifest-format contract test sources this file to exercise the REAL
-# manifest_lines parser instead of a copy), just define the functions and
-# return. BASH_SOURCE exists in bash 3.2, so this stays macOS-default safe.
+# Run only when executed directly: the parity harness sources this file to test
+# the real manifest_lines parser. BASH_SOURCE exists in bash 3.2.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   main "$@"
+  # Without this, bash would go on reading this file, which the update may have
+  # just replaced with a longer one.
+  exit $?
 fi

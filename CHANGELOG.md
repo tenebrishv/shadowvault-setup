@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Fixed
+- **The release manifest describes the files that ship.** It hashed the maintainer's
+  Windows checkout (CRLF) while GitHub's zip holds LF, so 65 of 191 hashes in
+  2.18.0 were wrong. Files nobody had touched looked modified on the next update:
+  they got needless backups, and new settings files were set aside instead of
+  installed. `generate-manifest.ps1` now reads committed content, and
+  `check-release-zip.ps1` checks a release zip against its manifest. **Your first
+  update after 2.18.0 may still show this once**; see `UPDATING.md`.
+- **Cloned vaults check out LF on every platform** (`.gitattributes`), so the
+  updater does not see an untouched Windows clone as modified.
+- **`update-vault.sh` stops when a copy fails.** It used to overwrite your file and
+  report success even if the backup had failed. It also no longer runs stray
+  commands after replacing itself with a longer version.
 - **Lecture capture: the Unit picker no longer shows units from a course whose
   name is a prefix of the one you picked.** `pickUnit` filtered units with a
   substring test (`stripped-course-field.includes(course)`) — so choosing

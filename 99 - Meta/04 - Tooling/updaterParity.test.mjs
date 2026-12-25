@@ -5,7 +5,8 @@
  *   node --test "99 - Meta/04 - Tooling/updaterParity.test.mjs"
  *
  * Each scenario runs BOTH updaters (update-vault.ps1 under pwsh — and Windows
- * PowerShell 5.1 when present — and update-vault.sh under Git Bash) against
+ * PowerShell 5.1 when present — and update-vault.sh under Git Bash on Windows, the
+ * system bash elsewhere) against
  * IDENTICAL local fixtures, then asserts two things:
  *   1. PARITY  — every implementation produced the same observable outcome
  *      (vault tree, backups, config stash, normalized report, written manifest).
@@ -15,8 +16,9 @@
  * Parity alone could pass on two identically-wrong updaters; the absolute checks
  * close that. See the harness library for how outcomes are captured/normalized.
  *
- * Plus one contract test: the REAL generate-manifest.ps1 output is fed to the
- * REAL update-vault.sh manifest parser and every entry must round-trip.
+ * Plus the release side: the REAL generate-manifest.ps1 runs in a CRLF checkout
+ * and its manifest must describe the committed bytes, which is what ships. Its
+ * output also feeds the REAL update-vault.sh manifest parser and must round-trip.
  */
 
 import { test, before, after } from "node:test";
@@ -28,7 +30,8 @@ import {
   detectEnv, implementations, makeScratch, cleanup,
   buildVault, buildEmptyVault, editFile, buildReleaseZip,
   runUpdater, snapshotVault, toBash, toWin, sha256,
-  GENERATE_MANIFEST, SH, MANIFEST_NAME,
+  buildReleaseRepo, commitAll, committedFiles, zipFiles, runPs, git, selectBash,
+  GENERATE_MANIFEST, CHECK_RELEASE, SH, MANIFEST_NAME, BACKUP_ROOT,
 } from "./updaterParityHarness.mjs";
 
 let SCRATCH;
@@ -233,26 +236,15 @@ test("re-run of the same release: idempotent, second run is a no-op", () => {
 test("manifest format contract: generate-manifest.ps1 output round-trips through update-vault.sh parser", () => {
   const { pwsh } = detectEnv();
   const bash = implementations().find((i) => i.kind === "bash").exe;
-  const mini = join(SCRATCH, `contract-vault`);
   // A tree that hits the generator's include-list across both classes, with a
   // spaces/paren/ampersand path to stress the sed-based parser.
-  writeFileDeep(join(mini, "99 - Meta/00 - Templates/(TEMPLATE) Contract & Test.md"), "x\n");
-  writeFileDeep(join(mini, "08 - Nexus/Board.md"), "y\n");
-  writeFileDeep(join(mini, "README.md"), "readme\n");
-  writeFileDeep(join(mini, "CHANGELOG.md"), "## [3.4.5]\n");
-  writeFileDeep(join(mini, "LICENSE"), "lic\n");
-  writeFileDeep(join(mini, ".obsidian/app.json"), '{"a":1}\n');
-  writeFileDeep(join(mini, "07 - Attachments/.gitkeep"), "");
-
-  const gen = spawnSync(pwsh,
-    ["-NoProfile", "-NonInteractive", "-File", toWin(GENERATE_MANIFEST), "-VaultPath", toWin(mini), "-Version", "3.4.5"],
-    { encoding: "utf8" });
-  assert.equal(gen.status, 0, `generator failed:\n${gen.stderr}`);
+  const mini = releaseRepo("contract", { "CHANGELOG.md": "## [3.4.5]\n" });
+  const gen = runPs(pwsh, GENERATE_MANIFEST, ["-VaultPath", toWin(mini), "-Version", "3.4.5"]);
+  assert.equal(gen.status, 0, `generator failed:\n${gen.output}`);
   const manifestPath = join(mini, MANIFEST_NAME);
-  assert.ok(existsSync(manifestPath), "generator did not write a manifest");
 
   // Canonical entries via a tolerant JSON parse of the generator's output.
-  const fromJson = JSON.parse(readFileSync(manifestPath, "utf8")).files
+  const fromJson = readManifest(mini).files
     .map((f) => `${f.path}\t${f.sha256}\t${f.class}`)
     .sort();
 
@@ -266,6 +258,316 @@ test("manifest format contract: generate-manifest.ps1 output round-trips through
 
   assert.ok(fromJson.length >= 6, `expected several entries, got ${fromJson.length}`);
   assert.deepEqual(fromBash, fromJson, "bash parser did not round-trip the generator's manifest entries");
+});
+
+// ---------------------------------------------------------------------------
+// Failed copies: neither updater may touch a user's file it could not back up,
+// and a run that could not finish must not claim it did.
+// ---------------------------------------------------------------------------
+
+test("backup fails: the user's file is not overwritten and the run fails", () => {
+  const zip = buildReleaseZip(SCRATCH, "2.1.0", baseFiles({ coreV: "v2" }));
+  const userCore = "# Core template USER EDIT\n";
+  const { ref, runs } = runScenario("backup-fails", {
+    buildInto: (v) => {
+      buildVault(v, "2.0.0", baseFiles({ coreV: "v1" }));
+      editFile(v, CORE, userCore);
+      editFile(v, BACKUP_ROOT, "a file where the backup folder should go\n");
+    },
+    zip,
+    expectStatus: 1,
+  });
+  assert.equal(ref.tree[CORE], hashStr(userCore), "the user's edit must survive");
+  assert.equal(ref.manifestVersion, "2.0.0", "the version must not advance");
+  for (const r of runs) assert.doesNotMatch(r.res.stdout, /Updated to/);
+});
+
+test("deleting a modified file whose backup fails: the file stays", () => {
+  const zip = buildReleaseZip(SCRATCH, "2.1.0", baseFiles({ withRemovable: false }));
+  const { ref } = runScenario("delete-backup-fails", {
+    buildInto: (v) => {
+      buildVault(v, "2.0.0", baseFiles());
+      editFile(v, REMOVABLE, "USER EDIT\n");
+      editFile(v, BACKUP_ROOT, "a file where the backup folder should go\n");
+    },
+    zip,
+    expectStatus: 1,
+  });
+  assert.equal(ref.tree[REMOVABLE], hashStr("USER EDIT\n"), "the user's edit must survive");
+  assert.equal(ref.manifestVersion, "2.0.0");
+});
+
+test("stashing the new config fails: the run fails", () => {
+  const zip = buildReleaseZip(SCRATCH, "2.1.0", baseFiles({ hotkeys: '{"k":2}\n' }));
+  const { ref } = runScenario("stash-fails", {
+    buildInto: (v) => {
+      buildVault(v, "2.0.0", baseFiles());
+      editFile(v, HOTKEYS, '{"USER":true}\n');
+      editFile(v, BACKUP_ROOT, "a file where the backup folder should go\n");
+    },
+    zip,
+    expectStatus: 1,
+  });
+  assert.equal(ref.tree[HOTKEYS], hashStr('{"USER":true}\n'));
+  assert.equal(ref.manifestVersion, "2.0.0");
+});
+
+test("install fails: the run fails and the version does not advance", () => {
+  const zip = buildReleaseZip(SCRATCH, "2.1.0", baseFiles());
+  const { ref } = runScenario("install-fails", {
+    buildInto: (v) => {
+      buildVault(v, "2.0.0", baseFiles().filter((f) => !f.path.startsWith("08 - Nexus/")));
+      editFile(v, "08 - Nexus", "a file where a framework folder should go\n");
+    },
+    zip,
+    expectStatus: 1,
+  });
+  assert.equal(ref.manifestVersion, "2.0.0");
+});
+
+// The scenarios above fail at mkdir. Here only `cp` fails, which needs a stand-in
+// on PATH, so it covers the bash updater alone.
+for (const [what, pattern] of [["backup", "*Backups*"], ["framework file", "*Core.md"], ["manifest", `*vault/${MANIFEST_NAME}`]]) {
+  test(`bash updater: cp of the ${what} fails -> the run fails`, () => {
+    const bash = implementations().find((i) => i.kind === "bash");
+    const dir = join(SCRATCH, `s${scenarioSeq++}-cp-fails`);
+    const vault = join(dir, "vault");
+    const userCore = "# Core template USER EDIT\n";
+    buildVault(vault, "2.0.0", baseFiles({ coreV: "v1" }));
+    editFile(vault, CORE, userCore);
+    // BASH_ENV is sourced by the non-interactive shell, on every platform.
+    const shim = join(dir, "shim.sh");
+    writeFileSync(shim,
+      `cp() { local last; for last in "$@"; do :; done; case "$last" in ${pattern.replace(/ /g, "\\ ")}) return 1 ;; esac; command cp "$@"; }\n`);
+    const res = runUpdater(bash, {
+      vault, zip: buildReleaseZip(SCRATCH, "2.1.0", baseFiles({ coreV: "v2" })),
+      env: { BASH_ENV: toBash(shim) },
+    });
+    assert.equal(res.status, 1, `exited ${res.status}\n${res.stdout}`);
+    assert.doesNotMatch(res.stdout, /Updated to/);
+    const snap = snapshotVault(vault, res.stdout);
+    assert.equal(snap.manifestVersion, "2.0.0");
+    if (what === "backup") assert.equal(snap.tree[CORE], hashStr(userCore), "the user's edit must survive");
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Self-update: bash reads a script as it runs it, so replacing update-vault.sh
+// with a longer file makes the running shell carry on into the new file's tail.
+// ---------------------------------------------------------------------------
+
+test("bash updater replacing itself: nothing from the new script's tail runs", () => {
+  const bash = implementations().find((i) => i.kind === "bash");
+  const dir = join(SCRATCH, `s${scenarioSeq++}-self-update`);
+  const vault = join(dir, "vault");
+  const self = "99 - Meta/04 - Tooling/update-vault.sh";
+  const current = readFileSync(SH, "utf8");
+  const withSelf = (content) => [...baseFiles(), { path: self, class: "core", content }];
+  buildVault(vault, "2.0.0", withSelf(current));
+  const zip = buildReleaseZip(SCRATCH, "2.1.0", withSelf(current + "echo TAIL RAN\nexit 7\n".repeat(50)));
+  const res = runUpdater(bash, { vault, zip, script: join(vault, self) });
+  assert.equal(res.status, 0, `exited ${res.status}\n${res.stderr}`);
+  assert.doesNotMatch(res.stdout, /TAIL RAN/);
+});
+
+test("update-vault.sh is no longer than the updaters that will install it", () => {
+  // Releases up to 2.18.0 lack the protection tested above, and it is their
+  // updater that installs this file. They resume reading at their own length,
+  // so anything past the shortest of them would run as stray commands. The limit
+  // can go once updating from 2.18.0 or older no longer matters.
+  const shortestShipped = 15549; // 2.3.0 to 2.10.0
+  const size = readFileSync(SH).length;
+  assert.ok(size <= shortestShipped, `${size} bytes, limit ${shortestShipped}`);
+});
+
+// ---------------------------------------------------------------------------
+// What the manifest describes: the commit that ships, not the working copy.
+// ---------------------------------------------------------------------------
+
+const BINARY = Buffer.from([...Array(256).keys(), 0x0d, 0x0a, 0x0a, 0x0d, 0x1a, 0xff, 0xfe]);
+const PICTURE = "99 - Meta/00 - Templates/pixel.png";
+const TEMPLATE = "99 - Meta/00 - Templates/(TEMPLATE) Contract & Test.md";
+const ACCENTED = "99 - Meta/00 - Templates/Ñandú.md";
+
+// A committed vault whose working copy is a CRLF checkout.
+function releaseRepo(name, extra = {}) {
+  const dir = join(SCRATCH, `s${scenarioSeq++}-repo-${name}`);
+  buildReleaseRepo(dir);
+  const files = {
+    [TEMPLATE]: "x\n",
+    [PICTURE]: BINARY,
+    "08 - Nexus/Board.md": "y\n",
+    "README.md": "readme\n",
+    "CHANGELOG.md": "## [Unreleased]\n\n## [2.0.0]\n",
+    "LICENSE": "lic\n",
+    ".obsidian/app.json": '{"a":1}\n',
+    ".obsidian/hotkeys.json": '{"k":1}\n',
+    "07 - Attachments/.gitkeep": "",
+    "00 - Inbox/A note.md": "user content\n",
+    ...extra,
+  };
+  for (const [path, content] of Object.entries(files)) writeCheckout(dir, path, content);
+  commitAll(dir);
+  return dir;
+}
+function writeCheckout(dir, path, content) {
+  writeFileDeep(join(dir, path), Buffer.isBuffer(content) ? content : content.replace(/\n/g, "\r\n"));
+}
+function readManifest(dir) {
+  return JSON.parse(readFileSync(join(dir, MANIFEST_NAME), "utf8"));
+}
+function manifestHashes(dir) {
+  return Object.fromEntries(readManifest(dir).files.map((f) => [f.path, f.sha256]));
+}
+const powershells = () => implementations().filter((i) => i.kind === "ps");
+const generate = (exe, repo, ...args) => runPs(exe, GENERATE_MANIFEST, ["-VaultPath", toWin(repo), ...args]);
+
+test("generator in a CRLF checkout: hashes are those of the committed blobs", () => {
+  const repo = releaseRepo("crlf", { [ACCENTED]: "accented\n" });
+  const expected = Object.fromEntries(committedFiles(repo)
+    .filter((f) => f.path !== "00 - Inbox/A note.md").map((f) => [f.path, sha256(f.content)]));
+  for (const { name, exe } of powershells()) {
+    const gen = generate(exe, repo);
+    assert.equal(gen.status, 0, `${name}:\n${gen.output}`);
+    assert.deepEqual(manifestHashes(repo), expected, name);
+    const manifest = readManifest(repo);
+    assert.equal(manifest.version, "2.0.0", "version comes from the newest CHANGELOG heading");
+    const config = manifest.files.filter((f) => f.class === "config").map((f) => f.path);
+    assert.deepEqual(config, [".obsidian/app.json", ".obsidian/hotkeys.json"]);
+  }
+});
+
+test("generator with uncommitted framework content: refuses, unless told which content to use", () => {
+  const plugin = ".obsidian/plugins/untracked-plugin/main.js";
+  for (const { name, exe } of powershells()) {
+    const repo = releaseRepo("dirty");
+    writeCheckout(repo, "CHANGELOG.md", "## [2.1.0]\n");
+    writeCheckout(repo, plugin, "untracked\n");
+    writeCheckout(repo, "00 - Inbox/Another note.md", "not framework\n");
+
+    const refused = generate(exe, repo, "-Version", "2.1.0");
+    assert.notEqual(refused.status, 0, `${name} must refuse:\n${refused.output}`);
+    assert.match(refused.output, /CHANGELOG\.md/);
+    assert.match(refused.output, /untracked-plugin/);
+    assert.doesNotMatch(refused.output, /Another note/, "user notes are irrelevant to a release");
+    assert.ok(!existsSync(join(repo, MANIFEST_NAME)), "a refusal writes nothing");
+
+    // An explicit ref is an answer: the difference is reported, not shipped.
+    const byRef = generate(exe, repo, "-Version", "2.1.0", "-Ref", "HEAD");
+    assert.equal(byRef.status, 0, `${name}:\n${byRef.output}`);
+    assert.match(byRef.output, /CHANGELOG\.md/);
+    assert.equal(manifestHashes(repo)[plugin], undefined);
+    assert.equal(manifestHashes(repo)["CHANGELOG.md"], hashStr("## [Unreleased]\n\n## [2.0.0]\n"));
+
+    // -Staged describes the commit about to be made, so the manifest can be part of it.
+    git(repo, "add", "CHANGELOG.md");
+    const staged = generate(exe, repo, "-Staged");
+    assert.equal(staged.status, 0, `${name}:\n${staged.output}`);
+    assert.match(staged.output, /untracked-plugin/);
+    assert.equal(readManifest(repo).version, "2.1.0");
+    assert.equal(manifestHashes(repo)["CHANGELOG.md"], hashStr("## [2.1.0]\n"));
+    assert.equal(manifestHashes(repo)[plugin], undefined);
+  }
+});
+
+test("generator -OutPath: writes there and leaves the vault's manifest alone", () => {
+  const repo = releaseRepo("outpath");
+  const out = join(SCRATCH, "elsewhere.json");
+  const gen = generate(detectEnv().pwsh, repo, "-OutPath", toWin(out));
+  assert.equal(gen.status, 0, gen.output);
+  assert.equal(JSON.parse(readFileSync(out, "utf8")).version, "2.0.0");
+  assert.ok(!existsSync(join(repo, MANIFEST_NAME)));
+});
+
+test("generator outside a git repository: refuses", () => {
+  const dir = join(SCRATCH, "not-a-repo");
+  writeFileDeep(join(dir, "README.md"), "readme\n");
+  const gen = generate(detectEnv().pwsh, dir, "-Version", "1.0.0");
+  assert.notEqual(gen.status, 0);
+  assert.match(gen.output, /git repository/);
+});
+
+test("two real releases cut from a CRLF checkout: untouched files update without backups", () => {
+  const repo = releaseRepo("releases");
+  const { pwsh } = detectEnv();
+  const cut = (version) => {
+    const gen = generate(pwsh, repo, "-Version", version);
+    assert.equal(gen.status, 0, gen.output);
+    commitAll(repo, `Cut ${version}`);
+    return committedFiles(repo);
+  };
+  const v1 = cut("2.0.0");
+  writeCheckout(repo, TEMPLATE, "x2\n");
+  writeCheckout(repo, ".obsidian/hotkeys.json", '{"k":2}\n');
+  commitAll(repo);
+  const v2 = cut("2.1.0");
+
+  const { ref } = runScenario("real-releases", {
+    buildInto: (v) => { for (const f of v1) writeFileDeep(join(v, f.path), f.content); },
+    zip: zipFiles(join(SCRATCH, "real-2.1.0.zip"), v2),
+  });
+  assert.equal(ref.manifestVersion, "2.1.0");
+  assert.deepEqual(ref.backups, {}, "nothing was user-modified");
+  assert.equal(ref.tree[HOTKEYS], hashStr('{"k":2}\n'), "an untouched config file must get the new version");
+  assert.match(ref.reportedBlock, /## Updated \(2\)/);
+});
+
+// ---------------------------------------------------------------------------
+// check-release-zip.ps1: the last look at a release before adopters get it.
+// ---------------------------------------------------------------------------
+
+test("check-release-zip: accepts a matching zip, names every mismatch otherwise", () => {
+  const repo = releaseRepo("check");
+  assert.equal(generate(detectEnv().pwsh, repo).status, 0);
+  commitAll(repo, "Cut 2.0.0");
+  const files = committedFiles(repo);
+  const zip = (name, list) => toWin(zipFiles(join(SCRATCH, `check-${name}.zip`), list));
+
+  const good = zip("good", files);
+  // The v2.18.0 defect: hashes of the CRLF copy, LF bytes in the zip.
+  const crlfHash = sha256(Buffer.from("x\r\n"));
+  const crlf = zip("crlf", files.map((f) => f.path !== MANIFEST_NAME ? f
+    : { ...f, content: f.content.toString("utf8").replace(hashStr("x\n"), crlfHash) }));
+  const missing = zip("missing", files.filter((f) => f.path !== PICTURE));
+  const noManifest = zip("no-manifest", files.filter((f) => f.path !== MANIFEST_NAME));
+
+  for (const { name, exe } of powershells()) {
+    const check = (z) => runPs(exe, CHECK_RELEASE, ["-ZipPath", z]);
+    const ok = check(good);
+    assert.equal(ok.status, 0, `${name}:\n${ok.output}`);
+    const mismatch = check(crlf);
+    assert.equal(mismatch.status, 1, `${name}:\n${mismatch.output}`);
+    assert.ok(mismatch.output.includes(TEMPLATE), mismatch.output);
+    const gap = check(missing);
+    assert.equal(gap.status, 1, `${name}:\n${gap.output}`);
+    assert.ok(gap.output.includes(PICTURE), gap.output);
+    assert.equal(check(noManifest).status, 1, name);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The harness's own platform choices, for the platforms this run is not on.
+// ---------------------------------------------------------------------------
+
+test("bash selection: Git Bash on Windows, the system bash elsewhere", () => {
+  const probe = (table) => (p) => table[p] ?? null;
+  const gitBash = "C:/Program Files/Git/bin/bash.exe";
+  assert.equal(selectBash("win32", probe({ [gitBash]: "MINGW64_NT-10.0", bash: "Linux" })), gitBash);
+  assert.equal(selectBash("win32", probe({ bash: "MSYS_NT-10.0" })), "bash");
+  assert.equal(selectBash("win32", probe({ bash: "Linux" })), null, "WSL must be refused on Windows");
+  assert.equal(selectBash("darwin", probe({ "/bin/bash": "Darwin", bash: "Darwin" })), "/bin/bash");
+  assert.equal(selectBash("linux", probe({ "/bin/bash": "Linux" })), "/bin/bash");
+  assert.equal(selectBash("linux", probe({ bash: "Linux" })), "bash", "no /bin/bash (NixOS)");
+  assert.equal(selectBash("linux", probe({})), null);
+});
+
+test("path translation: only on Windows", () => {
+  assert.equal(toWin("C:/a b/c", "win32"), "C:\\a b\\c");
+  assert.equal(toBash("C:\\a b\\c", "win32"), "/c/a b/c");
+  for (const platform of ["darwin", "linux"]) {
+    assert.equal(toWin("/tmp/a b", platform), "/tmp/a b");
+    assert.equal(toBash("/tmp/a b", platform), "/tmp/a b");
+  }
 });
 
 // --- tiny helpers -----------------------------------------------------------

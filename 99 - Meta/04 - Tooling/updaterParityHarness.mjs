@@ -32,6 +32,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const PS1 = join(HERE, "update-vault.ps1");
 export const SH = join(HERE, "update-vault.sh");
 export const GENERATE_MANIFEST = join(HERE, "generate-manifest.ps1");
+export const CHECK_RELEASE = join(HERE, "check-release-zip.ps1");
 
 // The one place these constants live for the harness — kept identical to the
 // updaters' own BACKUP_ROOT so snapshots find the backup tree.
@@ -39,24 +40,26 @@ export const BACKUP_ROOT = "99 - Meta/05 - Backups";
 export const MANIFEST_NAME = "framework-manifest.json";
 
 // ---------------------------------------------------------------------------
-// Path translation. Windows paths for the PowerShell interpreters, msys paths
-// (/c/Users/...) for Git Bash — passing the wrong flavor makes the other side
+// Path translation, a no-op off Windows. There, PowerShell needs Windows paths
+// and Git Bash needs msys paths (/c/Users/...) — passing the wrong flavor makes the other side
 // fail to resolve the path at all (verified: Expand-Archive rejects /c/... and
 // Git Bash mangles C:\...). Defined once so no scenario re-hand-rolls it.
 // ---------------------------------------------------------------------------
 
-export function toWin(p) {
+export function toWin(p, platform = process.platform) {
+  if (platform !== "win32") return p;
   return p.replace(/\//g, "\\");
 }
 
-export function toBash(p) {
+export function toBash(p, platform = process.platform) {
+  if (platform !== "win32") return p;
   return p
     .replace(/\\/g, "/")
     .replace(/^([A-Za-z]):/, (_, d) => "/" + d.toLowerCase());
 }
 
 // ---------------------------------------------------------------------------
-// Environment detection. pwsh (7+) and Git Bash are HARD requirements — parity
+// Environment detection. pwsh (7+) and bash are HARD requirements — parity
 // cannot be proven if one side can't run, so a missing one throws rather than
 // silently skipping. Windows PowerShell 5.1 (powershell.exe) is OPTIONAL: it
 // exists only on Windows and proves the .ps1's 5.1 compatibility. When present
@@ -72,27 +75,41 @@ function canRun(cmd, args) {
   }
 }
 
-// Resolve a Git Bash whose `uname` is MINGW/MSYS — NOT WSL. The issue is
-// explicit that the harness must not require WSL; a `bash` on PATH may well be
-// WSL (uname -> Linux), which would run the updater in a different filesystem
-// namespace and make path fixtures meaningless.
-function resolveGitBash() {
-  const candidates = [
-    "C:/Program Files/Git/bin/bash.exe",
-    "C:/Program Files/Git/usr/bin/bash.exe",
-    "C:/Program Files (x86)/Git/bin/bash.exe",
-    "bash",
-  ];
-  for (const c of candidates) {
-    if (c !== "bash" && !existsSync(c)) continue;
-    try {
-      const r = spawnSync(c, ["-c", "uname -s"], { encoding: "utf8", timeout: 20000 });
-      if (r.status === 0 && /^(MINGW|MSYS|CYGWIN)/.test((r.stdout || "").trim())) {
-        return c;
-      }
-    } catch { /* try next */ }
+// Which bash may run the updater, best candidate first, and what its `uname -s`
+// must look like.
+//
+// Windows: Git Bash only, NOT WSL. A `bash` on PATH may well be WSL (uname ->
+// Linux), which would run the updater in a different filesystem namespace and
+// make the path fixtures meaningless.
+//
+// macOS/Linux: the system bash. /bin/bash comes before PATH because on macOS
+// that is the 3.2 adopters have, while PATH may offer a newer Homebrew bash that
+// would hide a 3.2 incompatibility.
+export function bashCandidates(platform = process.platform) {
+  if (platform === "win32") {
+    return {
+      paths: [
+        "C:/Program Files/Git/bin/bash.exe",
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "C:/Program Files (x86)/Git/bin/bash.exe",
+        "bash",
+      ],
+      uname: /^(MINGW|MSYS|CYGWIN)/,
+    };
   }
-  return null;
+  return { paths: ["/bin/bash", "bash"], uname: /./ };
+}
+
+// `uname -s` as reported by that bash, or null when it cannot run.
+function probeUname(bash) {
+  const r = spawnSync(bash, ["-c", "uname -s"], { encoding: "utf8", timeout: 20000 });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// `probe` is injectable so the choice for every platform is testable from one.
+export function selectBash(platform = process.platform, probe = probeUname) {
+  const { paths, uname } = bashCandidates(platform);
+  return paths.find((p) => uname.test(probe(p) || "")) || null;
 }
 
 let cachedEnv = null;
@@ -102,12 +119,12 @@ export function detectEnv() {
   if (!pwsh) {
     throw new Error("pwsh (PowerShell 7+) not found on PATH — required to run update-vault.ps1.");
   }
-  const bash = resolveGitBash();
+  const bash = selectBash();
   if (!bash) {
-    throw new Error(
-      "Git Bash not found (a non-WSL bash whose `uname` is MINGW/MSYS). " +
-      "The parity harness must not run the bash updater under WSL — install Git for Windows."
-    );
+    throw new Error(process.platform === "win32"
+      ? "Git Bash not found (a non-WSL bash whose `uname` is MINGW/MSYS). " +
+        "The parity harness must not run the bash updater under WSL — install Git for Windows."
+      : "bash not found at /bin/bash or on PATH — required to run update-vault.sh.");
   }
   const powershell51 = process.platform === "win32" &&
     canRun("powershell.exe", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"])
@@ -173,7 +190,7 @@ export function makeZip(entries) {
     const lh = Buffer.alloc(30);
     lh.writeUInt32LE(0x04034b50, 0);
     lh.writeUInt16LE(20, 4);
-    lh.writeUInt16LE(0, 6);
+    lh.writeUInt16LE(0x0800, 6);       // names are UTF-8
     lh.writeUInt16LE(0, 8);            // method 0 = store
     lh.writeUInt16LE(DOSTIME, 10);
     lh.writeUInt16LE(DOSDATE, 12);
@@ -187,7 +204,7 @@ export function makeZip(entries) {
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(20, 4);
     cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(0x0800, 8);
     cd.writeUInt16LE(0, 10);           // method 0 = store
     cd.writeUInt16LE(DOSTIME, 12);
     cd.writeUInt16LE(DOSDATE, 14);
@@ -296,12 +313,64 @@ export function buildReleaseZip(scratch, version, files) {
 }
 
 // ---------------------------------------------------------------------------
+// Git-backed release fixtures. The fixtures above hash the very bytes they zip,
+// so they cannot notice a manifest that describes something other than what
+// ships. These go through the REAL generator and take the zip's bytes from the
+// commit, as GitHub does, while the working copy is a CRLF checkout.
+// ---------------------------------------------------------------------------
+
+export function git(dir, ...args) {
+  // GIT_* inherited from a hook would point these commands at the real repo.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+  const r = spawnSync("git", ["-C", dir, ...args], { env, maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed:\n${r.stderr}`);
+  return r.stdout; // Buffer: blobs are read byte-exactly
+}
+
+export function buildReleaseRepo(dir) {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  for (const [k, v] of [["core.autocrlf", "true"], ["core.safecrlf", "false"],
+    ["user.name", "fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) {
+    git(dir, "config", k, v);
+  }
+}
+
+export function commitAll(dir, message = "fixture") {
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", message);
+}
+
+// Every file of a commit with its blob bytes. Not `git archive`: that applies
+// the local autocrlf and would emit CRLF here where GitHub emits LF.
+export function committedFiles(dir, ref = "HEAD") {
+  return git(dir, "ls-tree", "-r", "-z", "--name-only", ref).toString("utf8")
+    .split("\0").filter(Boolean)
+    .map((path) => ({ path, content: git(dir, "cat-file", "blob", `${ref}:${path}`) }));
+}
+
+// Zips files as they are, in GitHub's wrapped layout. The manifest is whatever
+// `files` contains, unlike buildReleaseZip, which derives a matching one.
+export function zipFiles(zipPath, files) {
+  writeFileSync(zipPath, makeZip(files.map((f) => ({
+    name: "shadowvault-setup-fixture/" + f.path, data: Buffer.from(f.content),
+  }))));
+  return zipPath;
+}
+
+export function runPs(exe, script, args) {
+  const r = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-File", toWin(script), ...args],
+    { encoding: "utf8", timeout: 120000 });
+  return { status: r.status, output: (r.stdout + r.stderr).replace(/\r\n/g, "\n") };
+}
+
+// ---------------------------------------------------------------------------
 // Running an updater through its CLI. Same logical options, two flag dialects.
 // Always passes the "skip confirmation" flag for real runs so no stdin is
 // needed; dry-run doesn't prompt.
 // ---------------------------------------------------------------------------
 
-export function runUpdater(impl, { vault, zip, dryRun = false, force = false }) {
+export function runUpdater(impl, { vault, zip, dryRun = false, force = false, env, script }) {
   let exe, args;
   if (impl.kind === "ps") {
     exe = impl.exe;
@@ -311,11 +380,11 @@ export function runUpdater(impl, { vault, zip, dryRun = false, force = false }) 
     if (force) args.push("-Force");
   } else {
     exe = impl.exe;
-    args = [toBash(SH), "--vault-path", toBash(vault), "--zip-path", toBash(zip), "--yes"];
+    args = [toBash(script || SH), "--vault-path", toBash(vault), "--zip-path", toBash(zip), "--yes"];
     if (dryRun) args.push("--dry-run");
     if (force) args.push("--force");
   }
-  const r = spawnSync(exe, args, { encoding: "utf8", timeout: 120000 });
+  const r = spawnSync(exe, args, { encoding: "utf8", timeout: 120000, env: { ...process.env, ...env } });
   return {
     status: r.status,
     stdout: (r.stdout || "").replace(/\r\n/g, "\n"),
