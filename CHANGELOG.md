@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Periodic notes: `periodicNoteHelpers.resolvePeriod` now covers all four
+  periods** and returns every label, parent included. `parentLabel` and
+  `resolveDailyAnchor` are gone and the returned names changed. **A periodic
+  template you customised has to be ported.** The notes it produces are unchanged.
+
 ### Fixed
 - **The release manifest describes the files that ship.** It hashed the maintainer's
   Windows checkout (CRLF) while GitHub's zip holds LF, so 65 of 191 hashes in

@@ -65,7 +65,7 @@ Each level reviews the one below it, surfaces highlights, and links forward/back
 - **Monthly notes**: `YYYY-MMM` (e.g. `2025-Feb`) – from `(TEMPLATE) Monthly.md`
 - **Annual notes**: `YYYY-Y` (e.g. `2025-Y`) – from `(TEMPLATE) Yearly.md`
 
-All four templates (`Daily Enhanced`, `Weekly`, `Monthly`, `Yearly`) prompt for (or default to) the target period and rename the note to the correct name themselves – there is no manual pre-naming step. Each also carries an `aliases:` field, so you can give any period note a custom name (e.g. `aliases: [Launch Week]`) without breaking its date-based filename or the automation below.
+`Weekly`, `Monthly` and `Yearly` prompt for the target period (blank means the current one) and rename the note themselves. `Daily Enhanced` takes its date from a `YYYYMMDD` filename, or uses today and renames the note if the filename isn't a date. No manual pre-naming is needed, except to create a daily note for another day. Each also carries an `aliases:` field, so you can give any period note a custom name (e.g. `aliases: [Launch Week]`) without breaking its date-based filename or the automation below.
 
 **Linking hierarchy:** each level links up to its parent via both a frontmatter field and a body link – Daily → `week:`, Weekly → `month:`, Monthly → `year:` (Yearly is the top and has no parent). This makes the hierarchy Dataview-queryable, e.g. `FROM "06 - Daily" WHERE contains(week, [[2025-W07]])` lists every daily note in that week.
 

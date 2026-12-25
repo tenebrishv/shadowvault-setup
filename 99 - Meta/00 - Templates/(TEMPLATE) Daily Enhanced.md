@@ -1,21 +1,20 @@
 <%*
-const anchor = await tp.user.periodicNoteHelpers.resolveDailyAnchor(tp);
-const weekLabel = tp.user.periodicNoteHelpers.parentLabel(anchor, "isoWeek", "GGGG-[W]WW");
+const { start, previous, next, parent } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "daily");
 %>---
 type: periodic
 period: daily
-date: <% anchor.format("YYYY-MM-DD") %>T<% tp.date.now("HH:mm") %>
+date: <% start.format("YYYY-MM-DD") %>T<% tp.date.now("HH:mm") %>
 tags:
   - Daily
 aliases:
 cssclasses:
   - daily
-  - <% anchor.format("dddd").toLowerCase() %>
-week: "[[<% weekLabel %>]]"
+  - <% start.format("dddd").toLowerCase() %>
+week: "[[<% parent %>]]"
 ---
 
 # DAILY NOTE
-## <% anchor.format("dddd, MMMM Do, YYYY") %>
+## <% start.format("dddd, MMMM Do, YYYY") %>
 
 ***
 
@@ -48,7 +47,7 @@ week: "[[<% weekLabel %>]]"
 ```dataview
 LIST
 FROM ""
-WHERE file.cday = date("<% anchor.format("YYYY-MM-DD") %>")
+WHERE file.cday = date("<% start.format("YYYY-MM-DD") %>")
 AND type != "periodic"
 SORT file.ctime ASC
 ```
@@ -80,6 +79,6 @@ SORT file.ctime ASC
 
 ### 🗓️ Navigation
 
-↑ Week: [[<% weekLabel %>]]
+↑ Week: [[<% parent %>]]
 
-← [[<% anchor.clone().subtract(1, "day").format("YYYYMMDD") %>]] | [[<% anchor.clone().add(1, "day").format("YYYYMMDD") %>]] →
+← [[<% previous %>]] | [[<% next %>]] →

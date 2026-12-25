@@ -1,18 +1,17 @@
 <%*
-const { periodStart: monthStart, periodEnd: monthEnd, prevLabel, nextLabel } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "monthly");
-const yearLabel = tp.user.periodicNoteHelpers.parentLabel(monthStart, "year", "YYYY-[Y]");
+const { start, end, previous, next, parent } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "monthly");
 %>---
 type: periodic
 period: monthly
-date: <% monthStart.format("YYYY-MM-DD") %>
+date: <% start.format("YYYY-MM-DD") %>
 tags:
   - Monthly
 aliases:
-year: "[[<% yearLabel %>]]"
+year: "[[<% parent %>]]"
 ---
 
 # MONTHLY REVIEW
-## <% monthStart.format("MMMM YYYY") %>
+## <% start.format("MMMM YYYY") %>
 
 ***
 
@@ -29,8 +28,8 @@ year: "[[<% yearLabel %>]]"
 ```dataview
 LIST
 FROM ""
-WHERE file.cday >= date("<% monthStart.format("YYYY-MM-DD") %>")
-AND file.cday < date("<% monthEnd.format("YYYY-MM-DD") %>")
+WHERE file.cday >= date("<% start.format("YYYY-MM-DD") %>")
+AND file.cday < date("<% end.format("YYYY-MM-DD") %>")
 AND type != "periodic"
 SORT growth ASC
 ```
@@ -67,6 +66,6 @@ SORT growth ASC
 
 ### 🗓️ Navigation
 
-↑ Year: [[<% yearLabel %>]]
+↑ Year: [[<% parent %>]]
 
-← [[<% prevLabel %>]] | [[<% nextLabel %>]] →
+← [[<% previous %>]] | [[<% next %>]] →

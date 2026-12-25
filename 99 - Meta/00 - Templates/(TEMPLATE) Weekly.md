@@ -1,18 +1,17 @@
 <%*
-const { periodStart: weekStart, periodEnd: weekEnd, prevLabel, nextLabel } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "weekly");
-const monthLabel = tp.user.periodicNoteHelpers.parentLabel(weekStart, "month", "YYYY-MMM");
+const { start, end, previous, next, parent } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "weekly");
 %>---
 type: periodic
 period: weekly
-date: <% weekStart.format("YYYY-MM-DD") %>
+date: <% start.format("YYYY-MM-DD") %>
 tags:
   - Weekly
 aliases:
-month: "[[<% monthLabel %>]]"
+month: "[[<% parent %>]]"
 ---
 
 # WEEKLY REVIEW
-## Week <% weekStart.format("WW, GGGG") %>
+## Week <% start.format("WW, GGGG") %>
 
 ***
 
@@ -29,8 +28,8 @@ month: "[[<% monthLabel %>]]"
 ```dataview
 LIST
 FROM ""
-WHERE file.cday >= date("<% weekStart.format("YYYY-MM-DD") %>")
-AND file.cday < date("<% weekEnd.format("YYYY-MM-DD") %>")
+WHERE file.cday >= date("<% start.format("YYYY-MM-DD") %>")
+AND file.cday < date("<% end.format("YYYY-MM-DD") %>")
 AND type != "periodic"
 SORT file.ctime ASC
 ```
@@ -42,8 +41,8 @@ SORT file.ctime ASC
 ```dataview
 LIST
 FROM "06 - Daily"
-WHERE file.cday >= date("<% weekStart.format("YYYY-MM-DD") %>")
-AND file.cday < date("<% weekEnd.format("YYYY-MM-DD") %>")
+WHERE file.cday >= date("<% start.format("YYYY-MM-DD") %>")
+AND file.cday < date("<% end.format("YYYY-MM-DD") %>")
 SORT file.cday ASC
 ```
 
@@ -67,6 +66,6 @@ SORT file.cday ASC
 
 ### 🗓️ Navigation
 
-↑ Month: [[<% monthLabel %>]]
+↑ Month: [[<% parent %>]]
 
-← [[<% prevLabel %>]] | [[<% nextLabel %>]] →
+← [[<% previous %>]] | [[<% next %>]] →

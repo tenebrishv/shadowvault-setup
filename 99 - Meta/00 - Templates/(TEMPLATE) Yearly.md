@@ -1,16 +1,16 @@
 <%*
-const { periodStart: yearStart, periodEnd: yearEnd, prevLabel, nextLabel } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "yearly");
+const { start, end, previous, next } = await tp.user.periodicNoteHelpers.resolvePeriod(tp, "yearly");
 %>---
 type: periodic
 period: yearly
-date: <% yearStart.format("YYYY-MM-DD") %>
+date: <% start.format("YYYY-MM-DD") %>
 tags:
   - Yearly
 aliases:
 ---
 
 # ANNUAL REVIEW
-## <% yearStart.format("YYYY") %>
+## <% start.format("YYYY") %>
 
 ***
 
@@ -28,8 +28,8 @@ aliases:
 LIST
 FROM "03 - Permanent Notes"
 WHERE growth = "evergreen"
-AND file.cday >= date("<% yearStart.format("YYYY-MM-DD") %>")
-AND file.cday < date("<% yearEnd.format("YYYY-MM-DD") %>")
+AND file.cday >= date("<% start.format("YYYY-MM-DD") %>")
+AND file.cday < date("<% end.format("YYYY-MM-DD") %>")
 SORT file.cday ASC
 ```
 
@@ -58,4 +58,4 @@ SORT modified DESC
 
 ### 🗓️ Navigation
 
-← [[<% prevLabel %>]] | [[<% nextLabel %>]] →
+← [[<% previous %>]] | [[<% next %>]] →
