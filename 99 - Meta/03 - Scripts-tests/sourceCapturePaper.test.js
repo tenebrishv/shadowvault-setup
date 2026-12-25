@@ -22,10 +22,15 @@ test("Paper: DOI lookup succeeds -> only asks for keywords/abstract fallback", a
     const result = await sourceCapturePaper(tp, helpers);
 
     assert.equal(result.noteTitle, "Attention Is All You Need");
-    assert.match(result.yamlFields, /authors: "Ashish Vaswani"\n/);
-    assert.match(result.yamlFields, /doi: "10\.48550\/arXiv\.1706\.03762"\n/);
-    assert.match(result.yamlFields, /publish_date: "2017"\n/);
-    assert.match(result.yamlFields, /keywords: "Machine Learning"\n/);
+    assert.equal(result.fields.authors, "Ashish Vaswani");
+    assert.equal(result.fields.doi, "10.48550/arXiv.1706.03762");
+    assert.equal(result.fields.publish_date, "2017");
+    assert.equal(result.fields.keywords, "Machine Learning");
+    // Nothing fills these three yet, but the note still carries them, blank.
+    for (const key of ["citekey", "url", "general_subject"]) {
+        assert.ok(key in result.fields, `${key} must be present`);
+        assert.equal(result.fields[key], undefined);
+    }
     assert.match(result.body, /We propose a new network architecture\./);
 });
 
@@ -41,9 +46,9 @@ test("Paper: no DOI -> manual fallback for every field", async () => {
     const result = await sourceCapturePaper(tp, helpers);
 
     assert.equal(result.noteTitle, "A Manual Paper");
-    assert.match(result.yamlFields, /authors: "A\. Uthor"\n/);
-    assert.match(result.yamlFields, /doi:\n/);
-    assert.match(result.yamlFields, /publish_date: "2019"\n/);
-    assert.match(result.yamlFields, /keywords: "keyword1, keyword2"\n/);
+    assert.equal(result.fields.authors, "A. Uthor");
+    assert.equal(result.fields.doi, "");
+    assert.equal(result.fields.publish_date, "2019");
+    assert.equal(result.fields.keywords, "keyword1, keyword2");
     assert.match(result.body, /An abstract\./);
 });

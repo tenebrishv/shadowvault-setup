@@ -130,7 +130,7 @@ test("an unrecognised note resolves to nothing", () => {
 });
 
 test("a note whose type frontmatter says only \"source\" still resolves by tag", () => {
-    // buildBaseYaml writes type: source for all eight source types, so `type`
+    // captureFrontmatter writes type: source for all eight source types, so `type`
     // can never identify one — the tag has to carry it.
     const file = inboxNote("%", "Some Episode");
     const resolved = moveSourceNote.resolveType(REGISTRY, file, { type: "source", tags: "source/podcast" });

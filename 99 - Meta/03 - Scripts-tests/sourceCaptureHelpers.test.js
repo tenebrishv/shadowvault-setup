@@ -2,16 +2,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const helpers = require("../02 - Scripts/sourceCaptureHelpers.js");
-const { createMockTp, installMockNotice } = require("./_testUtils.js");
-
-test("yamlField renders a quoted value when present", () => {
-    assert.equal(helpers.yamlField("authors", "James Clear"), 'authors: "James Clear"\n');
-});
-
-test("yamlField renders an empty key when falsy", () => {
-    assert.equal(helpers.yamlField("authors", ""), "authors:\n");
-    assert.equal(helpers.yamlField("authors", undefined), "authors:\n");
-});
+const {
+    createMockTp, installMockNotice, installMockFetch, jsonResponse, failingFetch,
+} = require("./_testUtils.js");
 
 // Regression: every capture module used the browser `fetch`, which in Obsidian
 // runs from origin app://obsidian.md and is therefore subject to CORS. An API
@@ -19,83 +12,36 @@ test("yamlField renders an empty key when falsy", () => {
 // one) gets blocked before the response reaches our code, so a rate-limit looks
 // identical to being offline. requestUrl goes through Obsidian's main process
 // and is not subject to CORS.
-test("httpGetJson prefers Obsidian's requestUrl when it is available", async () => {
+test("httpGetJson goes through Obsidian's requestUrl, passing the headers on", async () => {
     const seen = [];
-    globalThis.requestUrl = async ({ url }) => {
-        seen.push(url);
-        return { status: 200, json: { ok: true } };
-    };
-    globalThis.fetch = async () => { throw new Error("fetch must not be used when requestUrl exists"); };
-
-    const data = await helpers.httpGetJson("https://example.test/thing");
-
-    assert.deepEqual(data, { ok: true });
-    assert.deepEqual(seen, ["https://example.test/thing"]);
-    delete globalThis.requestUrl;
-});
-
-test("httpGetJson throws on a non-2xx status so fetchWithFallback goes manual", async () => {
-    globalThis.requestUrl = async () => ({ status: 429, json: null });
-    await assert.rejects(() => helpers.httpGetJson("https://example.test/rate-limited"), /429/);
-    delete globalThis.requestUrl;
-});
-
-test("httpGetJson falls back to fetch when requestUrl is absent", async () => {
-    delete globalThis.requestUrl;
-    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ via: "fetch" }) });
-
-    assert.deepEqual(await helpers.httpGetJson("https://example.test/x"), { via: "fetch" });
-});
-
-// Regression: a fetched title carrying a double quote used to be interpolated
-// raw into a double-quoted YAML scalar, producing `- ""SHOUTED" rest"` —
-// invalid YAML, so Obsidian failed to parse the whole frontmatter block.
-// Found capturing a real YouTube video with a quoted headline for a title.
-test("yamlField escapes quotes and backslashes in the value", () => {
-    assert.equal(
-        helpers.yamlField("channel", '"HASTA DICIEMBRE" 🗣️ SCALONI'),
-        'channel: "\\"HASTA DICIEMBRE\\" 🗣️ SCALONI"\n',
-    );
-    assert.equal(
-        helpers.yamlField("title", "C:\\path\\to"),
-        'title: "C:\\\\path\\\\to"\n',
-    );
-});
-
-test("yamlField folds newlines so a value cannot break out of its scalar", () => {
-    assert.equal(helpers.yamlField("title", "line one\nline two"), 'title: "line one line two"\n');
-});
-
-test("buildBaseYaml escapes quotes in the alias", () => {
-    const tp = createMockTp();
-    const yaml = helpers.buildBaseYaml(tp, {
-        tag: "source/youtube",
-        typeName: "YouTube",
-        noteTitle: '"HASTA DICIEMBRE VOY A ESTAR" 🗣️ SCALONI',
+    installMockFetch(async (url, { headers }) => {
+        seen.push({ url, headers });
+        return jsonResponse({ ok: true });
     });
 
-    assert.match(yaml, /aliases:\n {2}- "\\"HASTA DICIEMBRE VOY A ESTAR\\" 🗣️ SCALONI"\n/);
+    const data = await helpers.httpGetJson("https://example.test/thing", { headers: { "User-Agent": "X" } });
+
+    assert.deepEqual(data, { ok: true });
+    assert.deepEqual(seen, [{ url: "https://example.test/thing", headers: { "User-Agent": "X" } }]);
 });
 
-test("buildBaseYaml sets type: thought only for Thought, source otherwise", () => {
-    const tp = createMockTp();
-    const thoughtYaml = helpers.buildBaseYaml(tp, { tag: "note/thought", typeName: "Thought", noteTitle: "A claim" });
-    const bookYaml = helpers.buildBaseYaml(tp, { tag: "source/book", typeName: "Book", noteTitle: "A book" });
-
-    assert.match(thoughtYaml, /type: thought\n/);
-    assert.match(bookYaml, /type: source\n/);
+test("httpGetJson throws its own error, with the status, on a non-2xx response", async () => {
+    installMockFetch(async () => jsonResponse(null, { status: 429 }));
+    await assert.rejects(() => helpers.httpGetJson("https://example.test/rate-limited"), /^Error: HTTP 429$/);
 });
 
-test("buildBaseYaml includes tag, alias, and a 14-day review offset", () => {
-    const tp = createMockTp();
-    const yaml = helpers.buildBaseYaml(tp, { tag: "source/book", typeName: "Book", noteTitle: "Atomic Habits" });
+test("httpGetJson lets a network failure through", async () => {
+    failingFetch();
+    await assert.rejects(() => helpers.httpGetJson("https://example.test/x"), /network error/);
+});
 
-    assert.match(yaml, /^---\n/);
-    assert.match(yaml, /tags: source\/book\n/);
-    assert.match(yaml, /aliases:\n {2}- "Atomic Habits"\n/);
-    assert.match(yaml, /review: YYYY-MM-DD:14\n/); // mock tp.date.now encodes its own args
-    assert.match(yaml, /status: inbox\n/);
-    assert.match(yaml, /growth: seedling\n/);
+test("httpGetJson never uses the browser fetch, even with no requestUrl", async () => {
+    delete globalThis.requestUrl;
+    let fetched = false;
+    globalThis.fetch = async () => { fetched = true; return { ok: true, status: 200, json: async () => ({}) }; };
+
+    await assert.rejects(() => helpers.httpGetJson("https://example.test/x"));
+    assert.equal(fetched, false);
 });
 
 test("requiredPrompt re-prompts until a non-empty value is given", async () => {

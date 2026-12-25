@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Video capture (non-YouTube, e.g. Vimeo/Nebula): fully manual.
- * Returns { noteTitle, yamlFields, body }, or null if cancelled.
+ * Returns { noteTitle, fields, body }, or null if cancelled.
  */
 module.exports = async function sourceCaptureVideo(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, datePrompt, yamlField } = helpers;
+    const { requiredPrompt, optionalPrompt, datePrompt } = helpers;
     const data = {};
 
     data.title = await requiredPrompt(tp, "Video Title");
@@ -15,12 +15,13 @@ module.exports = async function sourceCaptureVideo(tp, helpers) {
     data.released = await datePrompt(tp, "Release Date");
     const noteTitle = data.title;
 
-    let yamlFields = "";
-    yamlFields += yamlField("platform", data.platform);
-    yamlFields += yamlField("channel", data.channel);
-    yamlFields += yamlField("url", data.url);
-    yamlFields += yamlField("released", data.released);
-    yamlFields += "watched: \"" + tp.date.now("YYYY-MM-DD") + "\"\n";
+    const fields = {
+        platform: data.platform,
+        channel: data.channel,
+        url: data.url,
+        released: data.released,
+        watched: tp.date.now("YYYY-MM-DD"),
+    };
 
     // Plain markdown, not `key::` inline fields — see docs/adr/0005. The
     // frontmatter field is `platform` (issue #22): `source` collided with the
@@ -33,5 +34,5 @@ module.exports = async function sourceCaptureVideo(tp, helpers) {
     body += "> **Watched:** " + tp.date.now("YYYY-MM-DD") + "\n\n";
     body += "---\n\n- \n";
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle, fields, body };
 };

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Tests for sourceCaptureMovie.js — the keyless Wikidata fetch, the
- * disambiguation picker, the optional Wikimedia poster lookup, and the one
- * frontmatter field in this vault that is deliberately emitted UNQUOTED.
- *
- * Line-break patterns are \r?\n throughout. Git checks this repo out with CRLF
- * on Windows, and an \n-only regex silently matches NOTHING — the assertion
- * passes vacuously rather than failing, which is the worst of both worlds.
+ * disambiguation picker, the optional Wikimedia poster lookup, and a runtime
+ * that has to stay a number.
  */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const sourceCaptureMovie = require("../02 - Scripts/sourceCaptureMovie.js");
 const helpers = require("../02 - Scripts/sourceCaptureHelpers.js");
 const { createMockTp, installMockNotice, installMockFetch, jsonResponse, failingFetch } = require("./_testUtils.js");
+const { emit } = require("../02 - Scripts/captureFrontmatter.js");
 
 // One SPARQL result row, in the shape query.wikidata.org actually returns:
 // every column a { type, value } object, and OPTIONAL columns simply absent.
@@ -122,33 +119,55 @@ test("Movie: a single result skips the picker and emits every fetched field", as
 
     assert.equal(result.noteTitle, "Dune");
     assert.deepEqual(tp._calls.suggestions, [], "one row needs no picker");
-    assert.match(result.yamlFields, /director: "Denis Villeneuve"\r?\n/);
-    assert.match(result.yamlFields, /publisher: "Legendary Pictures"\r?\n/);
-    assert.match(result.yamlFields, /general_subject: "Science fiction"\r?\n/);
-    assert.match(result.yamlFields, /released: "2021"\r?\n/);
-    assert.match(result.yamlFields, /platform: "Stremio"\r?\n/);
-    assert.match(result.yamlFields, /url: "https:\/\/www\.wikidata\.org\/entity\/Q55712478"\r?\n/);
-    assert.match(result.yamlFields, /thumbnail: "https:\/\/upload\.wikimedia\.org\/poster\.jpg"\r?\n/);
-    assert.match(result.yamlFields, /watched: "YYYY-MM-DD"\r?\n/);
+    assert.equal(result.fields.director, "Denis Villeneuve");
+    assert.equal(result.fields.publisher, "Legendary Pictures");
+    assert.equal(result.fields.general_subject, "Science fiction");
+    assert.equal(result.fields.released, "2021");
+    assert.equal(result.fields.platform, "Stremio");
+    assert.equal(result.fields.url, "https://www.wikidata.org/entity/Q55712478");
+    assert.equal(result.fields.thumbnail, "https://upload.wikimedia.org/poster.jpg");
+    assert.equal(result.fields.watched, "YYYY-MM-DD");
 });
 
-test("Movie: runtime is emitted UNQUOTED, so Dataview compares it numerically", async () => {
-    // The whole reason this one field bypasses helpers.yamlField. A quoted
-    // runtime makes `WHERE runtime < 100` compare lexically and silently return
-    // nonsense, because "90" < "100" is false.
+test("Movie: the fields reach the note as valid YAML, with runtime a bare number", async () => {
+    // A quoted runtime makes Dataview's `WHERE runtime < 100` compare lexically
+    // and silently return nonsense, because "90" < "100" is false.
     installMockNotice();
     installWikidata({ rows: [DUNE_2021] });
-    const tp = createMockTp({ prompts: ["dune", "", "Science fiction", "Stremio"] });
+    const tp = createMockTp({ prompts: ["dune", "", 'The "Burbs', ""] });
 
     const result = await sourceCaptureMovie(tp, helpers);
 
-    assert.match(result.yamlFields, /^runtime: 155$/m);
-    assert.doesNotMatch(result.yamlFields, /runtime: "/);
+    assert.equal(emit(result.fields), [
+        'director: "Denis Villeneuve"',
+        "runtime: 155",
+        'publisher: "Legendary Pictures"',
+        'general_subject: "The \\"Burbs"',
+        'released: "2021"',
+        "platform:",
+        'url: "https://www.wikidata.org/entity/Q55712478"',
+        'thumbnail: "https://upload.wikimedia.org/poster.jpg"',
+        'watched: "YYYY-MM-DD"',
+        "",
+    ].join("\n"));
 });
 
-test("Movie: a non-numeric runtime is refused rather than emitted as invalid YAML", async () => {
-    // The digits-only guard is what lets the field be unquoted safely.
+test("Movie: a runtime of 0 counts as an answer, not as missing", async () => {
     installMockNotice();
+    installWikidata({ rows: [sparqlRow({
+        qid: "Q1", title: "Short", year: 1999, runtime: 0, studios: "S",
+    })] });
+    // No runtime answer is scripted, so asking for one would throw.
+    const tp = createMockTp({ prompts: ["short", "", "Drama", "cinema"] });
+
+    const result = await sourceCaptureMovie(tp, helpers);
+
+    assert.equal(result.fields.runtime, 0);
+    assert.match(result.body, /^> \*\*Runtime:\*\* 0 min$/m);
+});
+
+test("Movie: a non-numeric runtime is left blank, and the reader is told", async () => {
+    const notices = installMockNotice();
     failingFetch();
     const tp = createMockTp({
         // Title, Year, then manual: Director, Year Released, Runtime, Studio,
@@ -159,8 +178,8 @@ test("Movie: a non-numeric runtime is refused rather than emitted as invalid YAM
 
     const result = await sourceCaptureMovie(tp, helpers);
 
-    assert.match(result.yamlFields, /^runtime:$/m, "left empty, never emitted raw");
-    assert.doesNotMatch(result.yamlFields, /about two hours/);
+    assert.equal(result.fields.runtime, "", "left empty, never emitted raw");
+    assert.ok(notices.some(m => /Runtime must be a whole number/.test(m)));
 });
 
 test("Movie: the poster comes from the film's Wikipedia article, addressed directly", async () => {
@@ -191,18 +210,19 @@ test("Movie: a film with no Wikipedia article is captured without a poster", asy
     const result = await sourceCaptureMovie(tp, helpers);
 
     assert.equal(requests.length, 1, "the poster GET must be skipped, not attempted");
-    assert.match(result.yamlFields, /^thumbnail:$/m);
+    assert.equal(result.fields.thumbnail, "");
 });
 
-test("Movie: a failing poster lookup costs the capture nothing", async () => {
-    installMockNotice();
+test("Movie: a failing poster lookup costs the capture nothing, and is silent", async () => {
+    const notices = installMockNotice();
     installWikidata({ rows: [DUNE_2021], poster: null });
     const tp = createMockTp({ prompts: ["dune", "", "Science fiction", "Stremio"] });
 
     const result = await sourceCaptureMovie(tp, helpers);
 
-    assert.match(result.yamlFields, /^thumbnail:$/m);
-    assert.match(result.yamlFields, /director: "Denis Villeneuve"\r?\n/, "the rest survives");
+    assert.equal(result.fields.thumbnail, "");
+    assert.equal(result.fields.director, "Denis Villeneuve", "the rest survives");
+    assert.deepEqual(notices, ["Fetched film data from Wikidata"]);
 });
 
 // --- disambiguation ---------------------------------------------------------
@@ -225,8 +245,8 @@ test("Movie: several same-titled films raise a picker labelled title, year and d
     const result = await sourceCaptureMovie(tp, helpers);
 
     assert.deepEqual(offered, ["Dune (1984) — David Lynch", "Dune (2021) — Denis Villeneuve"]);
-    assert.match(result.yamlFields, /director: "Denis Villeneuve"\r?\n/);
-    assert.match(result.yamlFields, /released: "2021"\r?\n/);
+    assert.equal(result.fields.director, "Denis Villeneuve");
+    assert.equal(result.fields.released, "2021");
 });
 
 test("Movie: a known year narrows the rows and skips the picker", async () => {
@@ -237,7 +257,7 @@ test("Movie: a known year narrows the rows and skips the picker", async () => {
     const result = await sourceCaptureMovie(tp, helpers);
 
     assert.deepEqual(tp._calls.suggestions, [], "one surviving row needs no picker");
-    assert.match(result.yamlFields, /director: "David Lynch"\r?\n/);
+    assert.equal(result.fields.director, "David Lynch");
 });
 
 test("Movie: a year matching nothing falls back to the full list rather than to no film", async () => {
@@ -253,13 +273,10 @@ test("Movie: a year matching nothing falls back to the full list rather than to 
     const result = await sourceCaptureMovie(tp, helpers);
 
     assert.equal(offeredCount, 2, "a mistyped year must not strand the capture");
-    assert.match(result.yamlFields, /director: "David Lynch"\r?\n/);
+    assert.equal(result.fields.director, "David Lynch");
 });
 
 test("Movie: dismissing the picker aborts, rather than dropping into manual entry", async () => {
-    // The picker runs inside fillGaps, which fetchWithFallback runs OUTSIDE its
-    // try — so a dismissal can never be mistaken for a failed fetch and re-ask
-    // every question the reader just answered.
     installMockNotice();
     installWikidata({ rows: [DUNE_1984, DUNE_2021] });
     const tp = createMockTp({ prompts: ["dune", ""], suggestions: [null] });
@@ -273,7 +290,7 @@ test("Movie: dismissing the picker aborts, rather than dropping into manual entr
 
 test("Movie: an empty bindings array is a miss, not a success", async () => {
     // Wikidata answers a miss with HTTP 200 and "bindings": [], so httpGetJson
-    // returns happily — only an explicit throw reaches the manual path.
+    // returns happily and an empty list has to count as a miss.
     installMockNotice();
     installWikidata({ rows: [] });
     const tp = createMockTp({
@@ -284,8 +301,8 @@ test("Movie: an empty bindings array is a miss, not a success", async () => {
     const result = await sourceCaptureMovie(tp, helpers);
 
     assert.equal(result.noteTitle, "nonexistent film", "the manual path reuses the title already given");
-    assert.match(result.yamlFields, /director: "A Director"\r?\n/);
-    assert.match(result.yamlFields, /^runtime: 99$/m);
+    assert.equal(result.fields.director, "A Director");
+    assert.equal(result.fields.runtime, 99);
 });
 
 test("Movie: the manual path does not ask for the title a second time", async () => {
@@ -321,7 +338,7 @@ test("Movie: director is a plain string, never a wikilink", async () => {
 
     const result = await sourceCaptureMovie(tp, helpers);
 
-    assert.doesNotMatch(result.yamlFields, /director: "\[\[/);
+    assert.equal(result.fields.director, "Denis Villeneuve");
     assert.doesNotMatch(result.body, /\[\[/, "no note is linked, so none is created");
     assert.deepEqual(tp._calls.createNew, [], "Movie births no stubs");
 });
@@ -336,8 +353,8 @@ test("Movie: emits neither media nor mx-uid", async () => {
 
     const result = await sourceCaptureMovie(tp, helpers);
 
-    assert.doesNotMatch(result.yamlFields, /^media:/m);
-    assert.doesNotMatch(result.yamlFields, /^mx-uid:/m);
+    assert.ok(!("media" in result.fields));
+    assert.ok(!("mx-uid" in result.fields));
 });
 
 // --- the body ---------------------------------------------------------------

@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Book capture: ISBN auto-fetch (Open Library) with manual fallback.
- * Returns { noteTitle, yamlFields, body }, or null if cancelled.
+ * Returns { noteTitle, fields, body }, or null if cancelled.
  */
-
-// Open Library's API returns 429 to any User-Agent matching /obsidian/i,
-// regardless of request rate — so requestUrl's default UA (which contains
-// "obsidian") is refused every time. This descriptive UA identifies the app
-// per Open Library's stated policy while staying clear of that filter.
-const OPEN_LIBRARY_UA = "ShadowVault/2.9 (+https://github.com/tenebrishv/shadowvault-setup)";
 
 // Open Library's publish_date is free text — "Sep 08, 2015", bare "2018",
 // "October 16 2017" all occur. Floor it to the first 4-digit year so the field
@@ -18,7 +12,7 @@ const OPEN_LIBRARY_UA = "ShadowVault/2.9 (+https://github.com/tenebrishv/shadowv
 const yearFloor = (s) => (String(s ?? "").match(/\d{4}/) || [""])[0];
 
 module.exports = async function sourceCaptureBook(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, datePrompt, yamlField, fetchWithFallback } = helpers;
+    const { requiredPrompt, optionalPrompt, datePrompt, fetchWithFallback } = helpers;
     const isbn = await optionalPrompt(tp, "ISBN (if you have it)");
 
     const data = await fetchWithFallback(tp, {
@@ -29,9 +23,9 @@ module.exports = async function sourceCaptureBook(tp, helpers) {
             // the edition record, and its author entries are bare {key} refs
             // with no name, needing a second request per author to resolve.
             // This endpoint answers 200 and inlines author names.
-            const payload = await helpers.httpGetJson(
+            const payload = await tp.user.catalogueLookup.getJson(
+                tp,
                 `https://openlibrary.org/api/books?bibkeys=ISBN:${encodeURIComponent(isbn)}&format=json&jscmd=data`,
-                { headers: { "User-Agent": OPEN_LIBRARY_UA } },
             );
             // Keyed by the bibkey echoed back; an unknown ISBN yields {}.
             const info = payload[`ISBN:${isbn}`];
@@ -74,14 +68,15 @@ module.exports = async function sourceCaptureBook(tp, helpers) {
     const noteTitle = data.title;
     data.specific_subject = await optionalPrompt(tp, "Specific Subject"); // always ask
 
-    let yamlFields = "";
-    yamlFields += yamlField("authors", data.authors);
-    yamlFields += yamlField("url", data.url);
-    yamlFields += yamlField("publish_date", data.publish_date);
-    yamlFields += yamlField("publisher", data.publisher);
-    yamlFields += yamlField("isbn", data.isbn);
-    yamlFields += yamlField("general_subject", data.general_subject);
-    yamlFields += yamlField("specific_subject", data.specific_subject);
+    const fields = {
+        authors: data.authors,
+        url: data.url,
+        publish_date: data.publish_date,
+        publisher: data.publisher,
+        isbn: data.isbn,
+        general_subject: data.general_subject,
+        specific_subject: data.specific_subject,
+    };
 
     let body = "> [!meta]- Metadata\n> citation::\n\n";
     body += "## Notes\n\n- \n\n";
@@ -90,5 +85,5 @@ module.exports = async function sourceCaptureBook(tp, helpers) {
     body += "> [!significance]\n> %%Why this matters to me%%\n> - \n\n";
     body += "> [!related] Cited References\n> - \n";
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle, fields, body };
 };

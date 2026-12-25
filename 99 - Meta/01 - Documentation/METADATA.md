@@ -341,7 +341,9 @@ what our own producers emit, so a key a plugin invents is otherwise invisible to
 it (#49).
 
 ### Podcast
+
 ```yaml
+show:             # "[[link to a Podcast Show MOC]]"
 host:
 guest:
 url:
@@ -391,13 +393,11 @@ Studio reuses `publisher` and genre reuses `general_subject` deliberately, so
 Movie inherits the dashboards Book/Paper/Podcast already feed rather than needing
 new queries of its own. Only `director` and `runtime` are new vocabulary.
 
-**`runtime` is emitted UNQUOTED, and it is the one frontmatter field a capture
-module builds by hand.** `helpers.yamlField` always quotes, and a quoted number
-makes Dataview compare **lexically** — `WHERE runtime < 100` would then be
-silently wrong, because `"90" < "100"` is false. `sourceCaptureMovie.js`
-therefore emits it as a bare YAML number, behind a digits-only guard on both the
-fetched value and the prompt so the unquoted field can never be invalid YAML.
-Don't "fix" it back to `yamlField`. (The vault's existing `lecture_num: "3"` is a
+**`runtime` is emitted UNQUOTED.** A quoted number makes Dataview compare
+**lexically** — `WHERE runtime < 100` would then be silently wrong, because
+`"90" < "100"` is false. The module returns it as a number, through
+`captureFrontmatter.wholeNumber`, and `captureFrontmatter.js` writes numbers
+bare. (The vault's existing `lecture_num: "3"` is a
 quoted number that has never bitten only because nothing queries it numerically.
 It is not a precedent to copy.)
 
@@ -612,6 +612,22 @@ is the single source of their shape.
 
 ---
 
+## Podcast Show MOC Fields (`04 - MOCS/Podcasts`)
+
+### Podcast Show MOC
+
+Podcasts have no season layer, so this is one level where TV has two. It lives in
+`04 - MOCS/Podcasts`, and `episode_count` is a snapshot of the show's feed taken
+at first capture.
+
+```yaml
+type: moc
+host:
+general_subject:    # genres
+episode_count:      # episodes in the feed when the show was first captured
+url:                # the Apple Podcasts show page; later captures reuse its id
+```
+
 ## Periodic Note Fields (`06 - Daily/`)
 
 Daily, Weekly, Monthly, and Yearly notes all carry `type: periodic`. The
@@ -758,6 +774,7 @@ Tags are **broad categorical umbrellas**. Links carry meaning. Tags tell you _
 |`course-unit`|Unit MOCs|
 |`series`|Series MOCs|
 |`series-season`|Season MOCs|
+|`podcast-show`|Podcast Show MOCs|
 |`agent/person`|Person entity notes|
 |`agent/organization`|Organization entity notes|
 |`agent/country`|Country entity notes|

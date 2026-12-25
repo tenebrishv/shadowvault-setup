@@ -24,6 +24,9 @@ ShadowVault/
 ├── 04 - MOCS/ # Maps of Content (curated pathways)  
 	├── Courses/ # One MOC per academic course  
 	├── Units/ # One MOC per course unit/module  
+	├── Series/ # One MOC per TV series  
+	├── Seasons/ # One MOC per season  
+	├── Podcasts/ # One MOC per podcast show; created on first use  
 	└── Home.md # Vault entry point  
 ├── 05 - Projects/ # Active work with a defined outcome  
 ├── 06 - Daily/ # Daily, weekly, monthly, annual notes  

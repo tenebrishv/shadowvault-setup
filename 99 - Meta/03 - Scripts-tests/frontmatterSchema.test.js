@@ -3,8 +3,8 @@
  * Frontmatter schema conformance.
  *
  * Checks every frontmatter producer in the vault against the single fixture in
- * _frontmatterSchema.js: the ~25 templates, the Source Capture base-YAML
- * builder, the 11 per-type capture modules, and the METADATA.md field tables.
+ * _frontmatterSchema.js: the ~25 templates, the Source Capture base
+ * fields, the 11 per-type capture modules, and the METADATA.md field tables.
  *
  * Tests external behaviour only — the YAML TEXT each producer emits — never how
  * a template or helper builds it. See docs/adr/0003.
@@ -17,6 +17,7 @@ const path = require("node:path");
 
 const schema = require("./_frontmatterSchema.js");
 const helpers = require("../02 - Scripts/sourceCaptureHelpers.js");
+const captureFrontmatter = require("../02 - Scripts/captureFrontmatter.js");
 const { createMockTp, installMockNotice, installMockApp, failingFetch } = require("./_testUtils.js");
 
 const TEMPLATES_DIR = path.join(__dirname, "..", "00 - Templates");
@@ -244,36 +245,36 @@ for (const [name, reason] of Object.entries(schema.EXEMPT_TEMPLATES)) {
 // Source Capture — base YAML
 // ---------------------------------------------------------------------------
 
-test("Schema: buildBaseYaml emits exactly the base capture fields", () => {
+test("Schema: baseFields emits exactly the base capture fields", () => {
     const tp = createMockTp({});
-    const yaml = helpers.buildBaseYaml(tp, { tag: "source/book", typeName: "Book", noteTitle: "X" });
+    const yaml = "---\n" + captureFrontmatter.baseFields(tp, { tag: "source/book", typeName: "Book", noteTitle: "X" });
     const fields = parseFrontmatter(yaml + "---\n");
 
-    assert.ok(fields, "buildBaseYaml: output did not parse as frontmatter");
+    assert.ok(fields, "baseFields: output did not parse as frontmatter");
     for (const field of schema.BASE_CAPTURE_FIELDS) {
-        assert.ok(fields.has(field), `buildBaseYaml: missing base field "${field}"`);
+        assert.ok(fields.has(field), `baseFields: missing base field "${field}"`);
     }
-    checkVocabulary("buildBaseYaml", fields, new Set(schema.BASE_CAPTURE_FIELDS));
-    checkEnums("buildBaseYaml", fields);
+    checkVocabulary("baseFields", fields, new Set(schema.BASE_CAPTURE_FIELDS));
+    checkEnums("baseFields", fields);
 });
 
-test("Schema: buildBaseYaml requests the documented date formats", () => {
+test("Schema: baseFields requests the documented date formats", () => {
     // The mocked tp.date.now returns its own arguments, so the emitted value IS
     // the format string — a real-date test could not see a YYYY-MM-DD vs
     // YYYY-MM-DDTHH:mm slip at all.
     const tp = createMockTp({});
-    const yaml = helpers.buildBaseYaml(tp, { tag: "source/book", typeName: "Book", noteTitle: "X" });
+    const yaml = "---\n" + captureFrontmatter.baseFields(tp, { tag: "source/book", typeName: "Book", noteTitle: "X" });
     const fields = parseFrontmatter(yaml + "---\n");
 
     for (const [field, format] of Object.entries(schema.BASE_CAPTURE_DATE_FORMATS)) {
-        assert.equal(fields.get(field)?.value, format, `buildBaseYaml: ${field} built with the wrong date format`);
+        assert.equal(fields.get(field)?.value, format, `baseFields: ${field} built with the wrong date format`);
     }
 });
 
-test("Schema: buildBaseYaml sets type thought for Thought, source otherwise", () => {
+test("Schema: baseFields sets type thought for Thought, source otherwise", () => {
     const tp = createMockTp({});
-    const asThought = helpers.buildBaseYaml(tp, { tag: "note/thought", typeName: "Thought", noteTitle: "X" });
-    const asBook = helpers.buildBaseYaml(tp, { tag: "source/book", typeName: "Book", noteTitle: "X" });
+    const asThought = "---\n" + captureFrontmatter.baseFields(tp, { tag: "note/thought", typeName: "Thought", noteTitle: "X" });
+    const asBook = "---\n" + captureFrontmatter.baseFields(tp, { tag: "source/book", typeName: "Book", noteTitle: "X" });
 
     assert.equal(parseFrontmatter(asThought + "---\n").get("type").value, schema.CAPTURE_TYPE_VALUES.Thought);
     assert.equal(parseFrontmatter(asBook + "---\n").get("type").value, schema.CAPTURE_TYPE_VALUES._default);
@@ -283,7 +284,7 @@ test("Schema: buildBaseYaml sets type thought for Thought, source otherwise", ()
 // Source Capture — per-type modules
 //
 // Each module is invoked for real down its manual-prompt fallback (fetch mocked
-// to fail), and the yamlFields string it returns is parsed.
+// to fail), and the frontmatter emitted from its `fields` is parsed.
 // ---------------------------------------------------------------------------
 
 // Invokes one capture module down its manual-prompt fallback. Shared by the
@@ -312,8 +313,8 @@ for (const [type, contract] of Object.entries(schema.CAPTURE)) {
     test(`Schema: ${type} capture emits its documented fields`, async () => {
         const result = await runCapture(type, contract);
 
-        const fields = parseFrontmatter(`---\n${result.yamlFields}---\n`);
-        assert.ok(fields, `${type}: yamlFields did not parse`);
+        const fields = parseFrontmatter(`---\n${captureFrontmatter.emit(result.fields)}---\n`);
+        assert.ok(fields, `${type}: emitted fields did not parse`);
 
         for (const field of contract.required) {
             assert.ok(fields.has(field), `${type} capture: missing documented field "${field}"`);
@@ -367,7 +368,7 @@ for (const [type, contract] of Object.entries(schema.CAPTURE)) {
         const result = await runCapture(type, contract);
 
         const frontmatterKeys = new Set(
-            [...parseFrontmatter(`---\n${result.yamlFields}---\n`).keys()].map(k => k.toLowerCase()),
+            [...parseFrontmatter(`---\n${captureFrontmatter.emit(result.fields)}---\n`).keys()].map(k => k.toLowerCase()),
         );
         const allowed = new Set(schema.CAPTURE_INLINE_PLACEHOLDERS[type].map(k => k.toLowerCase()));
 
@@ -415,7 +416,7 @@ for (const [type, contract] of Object.entries(schema.CAPTURE)) {
 test("Schema: no producer contract claims a plugin-written field", () => {
     const pluginFields = Object.values(schema.PLUGIN_WRITTEN).flat();
     const contracts = [
-        ["buildBaseYaml", schema.BASE_CAPTURE_FIELDS],
+        ["baseFields", schema.BASE_CAPTURE_FIELDS],
         ...Object.entries(schema.TEMPLATES).map(([name, c]) =>
             [name, [...c.required, ...(c.optional || [])]]),
         ...Object.entries(schema.CAPTURE).map(([type, c]) =>

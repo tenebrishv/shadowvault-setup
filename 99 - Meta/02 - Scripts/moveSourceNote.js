@@ -40,7 +40,7 @@ function frontmatterTags(frontmatter) {
 // Resolves which registry row a file belongs to, or null if none does.
 //
 // Frontmatter tags first, filename prefix as the fallback. Note that the `type`
-// frontmatter field is NOT usable here despite naming the concept: buildBaseYaml
+// frontmatter field is NOT usable here despite naming the concept: captureFrontmatter
 // writes only "source" or "thought" into it, never the specific type, so the tag
 // is the only field that distinguishes a Book from a Podcast.
 //

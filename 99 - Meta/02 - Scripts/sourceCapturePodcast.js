@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
- * Podcast capture: a keyless iTunes Search lookup (show -> episode) with the
- * original six manual prompts as the floor. Returns
- * { noteTitle, yamlFields, body }, or null if cancelled.
+ * Podcast capture: a Show -> Episode hierarchy mirroring the Series flow one
+ * level shallower, with a keyless iTunes Search fetch that cascades into the
+ * Show MOC, and the original six manual prompts as the floor. Returns
+ * { noteTitle, fields, body }, or null if cancelled.
+ *
+ * Podcasts have no season layer, so this is two levels where TV is three: the
+ * episode is the Source note (`source/podcast`) and the show is a MOC in
+ * "04 - MOCS/Podcasts". See docs/adr/0022-podcast-containment-hierarchy.md.
  *
  * iTunes Search is ADR 0014 tier 0 — no key, no account, no registration — and
  * it supplies 4 of this type's 5 fields outright (`title`, `url`,
@@ -22,11 +27,14 @@
  * asks only for a link. `previewUrl`/`episodeUrl` are likewise left alone.
  */
 
-const ITUNES = "https://itunes.apple.com";
+// The stubNotes level a show belongs to.
+const SHOW = {
+    label: "Podcast Show",
+    folder: "04 - MOCS/Podcasts",
+    template: "(TEMPLATE) Podcast Show MOC",
+};
 
-// A descriptive, honest User-Agent, the same pattern as sourceCaptureBook.js
-// and sourceCaptureSeries.js.
-const ITUNES_UA = "ShadowVault/2.17 (+https://github.com/tenebrishv/shadowvault-setup)";
+const ITUNES = "https://itunes.apple.com";
 
 // Apple documents the Search API at ~20 calls/minute. A capture spends two —
 // show search, then episode lookup — or three if the title-search rung is used,
@@ -65,6 +73,13 @@ const episodeLabel = (ep) => {
     return date ? `${ep.trackName}  (${date})` : String(ep.trackName || "");
 };
 
+// The episodes in an iTunes response, or [] when the request failed. Filtered
+// on wrapperType because a lookup echoes the SHOW itself back as results[0]
+// (wrapperType "track"): unfiltered, the podcast is offered as though it were
+// episode one, carrying the show's name and the show's URL.
+const episodesIn = (res) => (Array.isArray(res?.results) ? res.results : [])
+    .filter(r => r && r.wrapperType === "podcastEpisode");
+
 // `artistName` is SHOW-level and is whatever the feed put in <itunes:author>:
 // the host for "99% Invisible" (Roman Mars) and "Acquired" (Ben Gilbert and
 // David Rosenthal), the publisher for "The Daily" (The New York Times) and
@@ -74,26 +89,28 @@ const episodeLabel = (ep) => {
 // reader confirms or overwrites, never written silently.
 const hostLabel = (prefill) => (prefill ? "Host  (iTunes' guess — check it)" : "Host");
 
-// Picks an episode of `show`, in two rungs because the lookup above is capped
-// at recent episodes: choose from that list, or search the catalogue by title.
-// Either rung can be declined, which drops to hand entry rather than aborting.
+// Recovers the iTunes collectionId from a stored Apple Podcasts show URL
+// ("https://podcasts.apple.com/us/podcast/acquired/id1050462261?uo=4"), or 0.
+// A number, because that is what iTunes' own `collectionId` is compared with.
+//
+// This is why the Show MOC's `url` earns its place beyond being a link: on
+// every capture after the first, it lets us skip the show search entirely and
+// go straight to the right episode list — one fewer API call, and no chance of
+// the search picking a different show with a similar name. Falls back to a
+// name search when the MOC predates this, was written by hand, or has no url.
+const collectionIdFromUrl = (url) => Number((/\/id(\d+)/.exec(String(url || "")) || [])[1] || 0);
+
+// Picks an episode of `show`, in two rungs because the lookup is capped at
+// recent episodes: choose from that list, or search the catalogue by title.
+// Either rung can be declined, which drops to hand entry rather than aborting,
+// and so does a failed request: the show data is already in hand.
 //
 // Returns { episode } | { manual: true } | { cancelled: true }.
-async function pickEpisode(tp, helpers, get, show) {
-    let episodes = [];
-    try {
-        const res = await get(`${ITUNES}/lookup?id=${show.collectionId}`
-            + `&entity=podcastEpisode&limit=${EPISODE_LIMIT}`);
-        // results[0] is the SHOW itself (wrapperType "track"), not an episode —
-        // iTunes echoes the looked-up collection back ahead of its children, so
-        // an unfiltered list offers the podcast as though it were episode one,
-        // carrying the show's name and the show's URL. Filter on wrapperType.
-        episodes = ((res && res.results) || [])
-            .filter(r => r && r.wrapperType === "podcastEpisode");
-    } catch (e) {
-        // No episode list is not a failed capture: the title search and hand
-        // entry below both still work, and the show data is already in hand.
-    }
+async function pickEpisode(tp, helpers, show) {
+    const { tryGetJson } = tp.user.catalogueLookup;
+
+    const episodes = episodesIn(await tryGetJson(tp,
+        `${ITUNES}/lookup?id=${show.collectionId}&entity=podcastEpisode&limit=${EPISODE_LIMIT}`));
 
     const choices = [...episodes.map(episodeLabel), SEARCH_BY_TITLE, ENTER_BY_HAND];
     const values = [...episodes, SEARCH_BY_TITLE, ENTER_BY_HAND];
@@ -107,20 +124,13 @@ async function pickEpisode(tp, helpers, get, show) {
     const title = await helpers.optionalPrompt(tp, "Episode title to search for");
     if (!title) return { manual: true };
 
-    let found = [];
-    try {
-        const res = await get(`${ITUNES}/search`
-            + `?term=${encodeURIComponent(show.collectionName + " " + title)}`
-            + `&entity=podcastEpisode&limit=${TITLE_SEARCH_LIMIT}`);
-        // Episode search is store-wide, so results must be pinned back to the
-        // show the reader already chose or a same-titled episode of some other
-        // podcast can win.
-        found = ((res && res.results) || []).filter(
-            r => r && r.wrapperType === "podcastEpisode"
-                && r.collectionId === show.collectionId);
-    } catch (e) {
-        // Handled by the empty check below — one Notice, not two.
-    }
+    // Episode search is store-wide, so results must be pinned back to the show
+    // the reader already chose or a same-titled episode of some other podcast
+    // can win.
+    const found = episodesIn(await tryGetJson(tp, `${ITUNES}/search`
+        + `?term=${encodeURIComponent(show.collectionName + " " + title)}`
+        + `&entity=podcastEpisode&limit=${TITLE_SEARCH_LIMIT}`))
+        .filter(r => r.collectionId === show.collectionId);
     if (!found.length) {
         new Notice("No episode matched that title. Enter its details manually.", 3000);
         return { manual: true };
@@ -133,42 +143,57 @@ async function pickEpisode(tp, helpers, get, show) {
 }
 
 module.exports = async function sourceCapturePodcast(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, datePrompt, yamlField,
-            fetchWithFallback, httpGetJson } = helpers;
+    const { requiredPrompt, optionalPrompt, datePrompt, sanitizeTitle } = helpers;
+    const { stubNotes, captureFrontmatter, catalogueLookup } = tp.user;
 
-    const get = (url) => httpGetJson(url, { headers: { "User-Agent": ITUNES_UA } });
+    // The Show MOC picker comes FIRST, so a podcast already in the vault is
+    // recognised by the name it already has rather than by whatever iTunes
+    // calls it — the same reason sourceCaptureSeries.js picks the Series note
+    // before fetching. "Hardcore History" in the vault must not silently become
+    // a second MOC called "Dan Carlin's Hardcore History".
+    const pickedShow = await stubNotes.pick(tp, SHOW);
+    if (!pickedShow) return null;
 
-    // Skipped or cancelled goes straight to the six prompts this module used to
-    // be, via fetchWithFallback's `skip` — so no "could not fetch" Notice fires
-    // for a lookup the reader declined to ask for.
-    // No "(Enter to skip lookup)" in the label — optionalPrompt appends its own
-    // "(Enter to skip)", and the two together read as a stutter.
-    const showQuery = await optionalPrompt(tp, "Podcast show name");
+    // What the vault already knows about an existing show: its Apple id (so the
+    // show search can be skipped) and its host. A host already confirmed on the
+    // MOC beats re-offering iTunes' guess: last capture's correction should not
+    // have to be redone.
+    const known = pickedShow.created ? null : stubNotes.read(SHOW, pickedShow.name);
+    const knownId = collectionIdFromUrl(known?.url);
+    const knownHost = known?.host || "";
 
-    const data = await fetchWithFallback(tp, {
+    const data = await catalogueLookup.lookup(tp, {
         label: "podcast data from iTunes",
-        skip: !showQuery,
-        fetch: async () => {
-            const res = await get(`${ITUNES}/search`
-                + `?term=${encodeURIComponent(showQuery)}`
-                + `&entity=podcast&limit=${SHOW_LIMIT}`);
-            const shows = ((res && res.results) || []).filter(s => s && s.collectionId);
-            // A miss is HTTP 200 with resultCount 0, never a 4xx — the same
-            // empty-success trap Wikidata and TVmaze have, and the same guard.
-            if (!shows.length) throw new Error("No podcasts matched that name");
-            return shows;
-        },
-        // Everything below runs OUTSIDE fetchWithFallback's try: these are
-        // pickers and prompts, and a cancelled picker must not be reported as a
-        // failed fetch, which would re-ask questions already answered.
-        fillGaps: async (shows) => {
-            const show = shows.length === 1 ? shows[0] : await tp.system.suggester(
-                shows.map(s => s.collectionName + (s.artistName ? "  —  " + s.artistName : "")),
-                shows, false, "Which podcast?");
-            if (!show) { new Notice("Cancelled."); return null; }
+        search: async () => {
+            // Second and later captures of the same show: the id is already on
+            // the MOC, so there is nothing to search or disambiguate.
+            if (knownId) return [{ collectionId: knownId, collectionName: pickedShow.name }];
 
-            const prefillHost = show.artistName || "";
-            const chosen = await pickEpisode(tp, helpers, get, show);
+            const res = await catalogueLookup.getJson(tp, `${ITUNES}/search`
+                + `?term=${encodeURIComponent(pickedShow.name)}`
+                + `&entity=podcast&limit=${SHOW_LIMIT}`);
+            return (res?.results || []).filter(s => s && s.collectionId);
+        },
+        describe: (s) => s.collectionName + (s.artistName ? "  —  " + s.artistName : ""),
+        question: "Which podcast?",
+        enrich: async (show) => {
+            const prefillHost = knownHost || show.artistName || "";
+            // Show-level facts, for the MOC rather than the episode note.
+            const showFields = {
+                // A brand-new show takes iTunes' canonical name; an existing one
+                // keeps the note name it already has, or the wikilink the
+                // episode emits would point at nothing.
+                showName: (pickedShow.created && sanitizeTitle(show.collectionName)) || pickedShow.name,
+                showGenres: genreNames(show.genres),
+                // `trackCount` counts the items in the show's FEED, which is the
+                // published catalogue for most shows but a rolling window for
+                // those that truncate (The Daily publishes ~56). A snapshot
+                // either way, exactly like the Season MOC's episode_count.
+                showEpisodeCount: captureFrontmatter.wholeNumber(show.trackCount),
+                showUrl: show.collectionViewUrl || "",
+            };
+
+            const chosen = await pickEpisode(tp, helpers, show);
             if (chosen.cancelled) { new Notice("Cancelled."); return null; }
 
             // No episode matched, but the show did — so the host prefill and
@@ -178,37 +203,44 @@ module.exports = async function sourceCapturePodcast(tp, helpers) {
                 const title = await requiredPrompt(tp, "Episode Title");
                 if (!title) return null;
                 return {
+                    ...showFields,
                     title,
                     host: await optionalPrompt(tp, hostLabel(prefillHost), prefillHost),
                     guest: await optionalPrompt(tp, "Guest(s)"),
                     url: await optionalPrompt(tp, "Episode URL"),
                     publish_date: await datePrompt(tp, "Date Published"),
                     general_subject: await optionalPrompt(
-                        tp, "Subject / Topic", genreNames(show.genres)),
+                        tp, "Subject / Topic", showFields.showGenres),
                 };
             }
 
             const ep = chosen.episode;
             return {
+                ...showFields,
                 title: ep.trackName || "",
                 host: await optionalPrompt(tp, hostLabel(prefillHost), prefillHost),
                 // iTunes has no guest field at either level — not empty, absent.
-                // Only ever inferable from the title/description prose, which is
-                // not a guess worth prefilling. Stays a plain manual prompt.
+                // Verified three ways: no key on the episode object, an empty
+                // `artistIds`, and Podcasting 2.0's <podcast:person> (the only
+                // standard carrier) present in 1 of 12 sampled feeds with zero
+                // role="Guest" tags in it. See ADR 0022. Stays a plain prompt.
                 guest: await optionalPrompt(tp, "Guest(s)"),
                 // The Apple Podcasts episode page, not `episodeUrl` (the raw
                 // audio enclosure) — a page a reader can actually open later.
                 url: ep.trackViewUrl || "",
                 publish_date: isoDate(ep.releaseDate),
-                general_subject: genreNames(ep.genres) || genreNames(show.genres),
+                general_subject: genreNames(ep.genres) || showFields.showGenres,
             };
         },
         manual: async () => {
             const title = await requiredPrompt(tp, "Episode Title");
             if (!title) return null;
             return {
+                showName: pickedShow.name,
                 title,
-                host: await optionalPrompt(tp, "Host"),
+                // The fully-offline path still benefits from the MOC: a host
+                // recorded there is a better prefill than an empty box.
+                host: await optionalPrompt(tp, hostLabel(knownHost), knownHost),
                 guest: await optionalPrompt(tp, "Guest(s)"),
                 url: await optionalPrompt(tp, "Episode URL"),
                 publish_date: await datePrompt(tp, "Date Published"),
@@ -218,17 +250,34 @@ module.exports = async function sourceCapturePodcast(tp, helpers) {
     });
     if (!data) return null;
 
-    const noteTitle = data.title;
+    const showName = data.showName;
 
-    let yamlFields = "";
-    yamlFields += yamlField("host", data.host);
-    yamlFields += yamlField("guest", data.guest);
-    yamlFields += yamlField("url", data.url);
-    yamlFields += yamlField("publish_date", data.publish_date);
-    yamlFields += yamlField("general_subject", data.general_subject);
+    // Cascade on first capture: a Show MOC that does not exist yet is filled
+    // from the fetch rather than left a bare stub. An existing one is never
+    // rewritten, so a host the reader corrected by hand survives.
+    //
+    // No `thumbnail`, deliberately: the Series MOC has one because TVmaze is
+    // CC BY-SA, but iTunes artwork is Apple "Promo Content" and carries a badge
+    // obligation. See the header comment and ADR 0022.
+    await stubNotes.birth(tp, SHOW, showName, {
+        host: data.host,
+        general_subject: data.showGenres,
+        episode_count: data.showEpisodeCount,
+        url: data.showUrl,
+    });
+
+    const fields = {
+        show: captureFrontmatter.link(showName),
+        host: data.host,
+        guest: data.guest,
+        url: data.url,
+        publish_date: data.publish_date,
+        general_subject: data.general_subject,
+    };
 
     // Plain markdown, not `key::` inline fields — see docs/adr/0005.
     let body = "> [!meta]- Metadata\n";
+    body += `> **Show:** ${stubNotes.wikilink(showName)}\n`;
     body += "> **Host:** " + (data.host || "") + "\n";
     body += "> **Guest:** " + (data.guest || "") + "\n";
     body += "> **URL:** " + (data.url || "") + "\n";
@@ -236,5 +285,13 @@ module.exports = async function sourceCapturePodcast(tp, helpers) {
     body += "---\n\n## Notes\n\n";
     body += "%% [mm:ss](" + (data.url || "url") + "?t=0) - Timestamp note %%\n\n- \n";
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle: data.title, fields, body };
+};
+
+// Exposed so the test suite's guard test can verify this template file actually
+// exists in the vault without restating the name. A function (not a plain
+// object) because Templater's User Scripts loader rejects modules with
+// non-function exports (see CHANGELOG 2.2.0, periodicNoteHelpers).
+module.exports.stubTemplates = function stubTemplates() {
+    return { show: SHOW.template };
 };

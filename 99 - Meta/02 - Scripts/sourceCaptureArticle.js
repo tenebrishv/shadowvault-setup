@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Article capture: Microlink metadata auto-fetch with manual fallback.
- * Returns { noteTitle, yamlFields, body }, or null if cancelled.
+ * Returns { noteTitle, fields, body }, or null if cancelled.
  */
 module.exports = async function sourceCaptureArticle(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, datePrompt, yamlField, fetchWithFallback } = helpers;
+    const { requiredPrompt, optionalPrompt, datePrompt, fetchWithFallback } = helpers;
     const url = await requiredPrompt(tp, "Article URL");
     if (!url) return null;
 
@@ -36,11 +36,12 @@ module.exports = async function sourceCaptureArticle(tp, helpers) {
     // Date is tricky to auto-parse, so it's always a manual prompt, on both paths.
     data.publish_date = await datePrompt(tp, "Date Published");
 
-    let yamlFields = "";
-    yamlFields += yamlField("authors", data.authors);
-    yamlFields += yamlField("url", data.url);
-    yamlFields += yamlField("publication", data.publication);
-    yamlFields += yamlField("publish_date", data.publish_date);
+    const fields = {
+        authors: data.authors,
+        url: data.url,
+        publication: data.publication,
+        publish_date: data.publish_date,
+    };
 
     // Plain markdown, not `key::` inline fields — see docs/adr/0005.
     let body = "> [!meta]- Metadata\n";
@@ -50,5 +51,5 @@ module.exports = async function sourceCaptureArticle(tp, helpers) {
     if (data.publish_date) body += "> **Published:** " + data.publish_date + "\n";
     body += "\n---\n\n- \n";
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle, fields, body };
 };

@@ -18,7 +18,7 @@ test("YouTube: oEmbed fetch succeeds -> emits a bare Media Extended embed", asyn
     const result = await sourceCaptureYoutube(tp, helpers);
 
     assert.equal(result.noteTitle, "A Great Talk");
-    assert.match(result.yamlFields, /channel: "Some Channel"\n/);
+    assert.equal(result.fields.channel, "Some Channel");
 
     // The player is a bare `![](watch-url)` MX embed, NOT the old fixed-size
     // <iframe> (issue #29). Bare = no WxH, so MX sizes it responsively.
@@ -28,15 +28,18 @@ test("YouTube: oEmbed fetch succeeds -> emits a bare Media Extended embed", asyn
     // `media:` mirrors `url:`, and `mx-uid:` is what MX actually identifies the
     // media-note by — without it MX ignores `media:` entirely and spawns a
     // duplicate under `media-lib/` (issue #30, verified in Obsidian 2026-07-23).
-    assert.match(result.yamlFields, /url: "https:\/\/youtu\.be\/dQw4w9WgXcQ"\n/);
-    assert.match(result.yamlFields, /media: "https:\/\/youtu\.be\/dQw4w9WgXcQ"\n/);
-    assert.match(result.yamlFields, /mx-uid: "[a-z][a-z0-9]{23}"\n/);
+    assert.equal(result.fields.url, "https://youtu.be/dQw4w9WgXcQ");
+    assert.equal(result.fields.media, "https://youtu.be/dQw4w9WgXcQ");
+    assert.match(result.fields["mx-uid"], /^[a-z][a-z0-9]{23}$/);
+
+    assert.equal(result.fields.watched, "YYYY-MM-DD");
+    assert.equal(result.fields.released, ""); // oEmbed has no release date
 
     // The fetched channel URL and thumbnail are frontmatter fields (queryable),
     // and the body renders them as plain markdown — no `::`, which would declare
     // a duplicate of the frontmatter copy. See docs/adr/0005.
-    assert.match(result.yamlFields, /channel_url: "https:\/\/youtube\.com\/@somechannel"\n/);
-    assert.match(result.yamlFields, /thumbnail: "https:\/\/img\.youtube\.com\/thumb\.jpg"\n/);
+    assert.equal(result.fields.channel_url, "https://youtube.com/@somechannel");
+    assert.equal(result.fields.thumbnail, "https://img.youtube.com/thumb.jpg");
     assert.match(result.body, /\*\*Channel:\*\* \[Some Channel\]\(https:\/\/youtube\.com\/@somechannel\)/);
     // `thumbnail:` stays queryable in frontmatter, but the body no longer
     // renders it — the player above shows the poster frame itself (#29).
@@ -81,7 +84,7 @@ test("YouTube: oEmbed fetch fails -> manual fallback, no iframe embedded", async
     const result = await sourceCaptureYoutube(tp, helpers);
 
     assert.equal(result.noteTitle, "Manual Title");
-    assert.match(result.yamlFields, /channel: "Manual Channel"\n/);
+    assert.equal(result.fields.channel, "Manual Channel");
     assert.doesNotMatch(result.body, /<iframe/);
 });
 

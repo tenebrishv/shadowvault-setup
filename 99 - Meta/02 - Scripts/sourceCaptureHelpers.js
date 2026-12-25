@@ -48,27 +48,19 @@ async function datePrompt(tp, label) {
 // reaches the console. requestUrl issues the request from Obsidian's main
 // process, where CORS does not apply, and hands back the status either way.
 //
-// Falls back to fetch when requestUrl is undefined — that is the unit test
-// environment (plain node), which has no Obsidian API to call.
-//
 // `headers` sets request headers. requestUrl's default User-Agent contains the
 // word "obsidian", which Open Library's API blocks outright with a 429 (any UA
 // matching /obsidian/i, regardless of request rate — verified). Callers hitting
 // such an API pass a descriptive non-Obsidian UA to identify the app honestly
 // without tripping the filter.
 async function httpGetJson(url, { headers = {} } = {}) {
-    if (typeof requestUrl === "function") {
-        // throw: false so a 4xx/5xx returns normally and we raise our own error
-        // with the status in it, rather than Obsidian's opaque one.
-        const res = await requestUrl({ url, headers, throw: false });
-        if (res.status < 200 || res.status >= 300) {
-            throw new Error(`HTTP ${res.status}`);
-        }
-        return res.json;
+    // throw: false so a 4xx/5xx returns normally and we raise our own error
+    // with the status in it, rather than Obsidian's opaque one.
+    const res = await requestUrl({ url, headers, throw: false });
+    if (res.status < 200 || res.status >= 300) {
+        throw new Error(`HTTP ${res.status}`);
     }
-    const res = await fetch(url, { headers });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
+    return res.json;
 }
 
 // The try-fetch -> manual-fallback skeleton shared by every auto-fetching
@@ -122,30 +114,6 @@ function sanitizeTitle(title) {
         .replace(ILLEGAL_TITLE_CHARS, "")
         .replace(/\s*\n\s*/g, " ")
         .trim();
-}
-
-// Escapes a value for use inside a double-quoted YAML scalar.
-//
-// Every quoted field in a captured note is built by string concatenation, so a
-// value containing a `"` used to close the scalar early and leave the rest as
-// stray YAML — `- ""SHOUTED" rest"` — which makes Obsidian fail to parse the
-// entire frontmatter block, not just that one field. Fetched titles are the
-// common source: quoted headlines are ordinary in news and sports video titles.
-//
-// Backslash must be escaped first, or it would double-escape the backslashes
-// this function itself introduces. Newlines are folded to spaces rather than
-// escaped, matching sanitizeTitle's treatment of the same input.
-function yamlQuote(val) {
-    return String(val)
-        .replace(/\\/g, "\\\\")
-        .replace(/"/g, '\\"')
-        .replace(/\s*\n\s*/g, " ");
-}
-
-// Renders a single optional YAML scalar field ("key: \"value\"\n" or "key:\n" when empty).
-function yamlField(key, val) {
-    if (val) return key + ": \"" + yamlQuote(val) + "\"\n";
-    return key + ":\n";
 }
 
 // Mints an id for Media Extended's `mx-uid` property.
@@ -213,28 +181,6 @@ function recapBlock(noun) {
     return block;
 }
 
-// Builds the frontmatter fields common to every Source Capture note
-// (opening "---" through "growth:"). Callers append their own type-specific
-// fields, then the closing "---\n\n".
-function buildBaseYaml(tp, { tag, typeName, noteTitle }) {
-    const today = tp.date.now("YYYY-MM-DDTHH:mm");
-    const id = tp.date.now("YYYYMMDDHHmm");
-    const reviewDate = tp.date.now("YYYY-MM-DD", 14);
-    const typeField = typeName === "Thought" ? "thought" : "source";
-
-    let yaml = "---\n";
-    yaml += "tags: " + tag + "\n";
-    yaml += "publish: true\n";
-    yaml += "aliases:\n  - \"" + yamlQuote(noteTitle || "") + "\"\n";
-    yaml += "created: " + today + "\n";
-    yaml += "id: " + id + "\n";
-    yaml += "type: " + typeField + "\n";
-    yaml += "review: " + reviewDate + "\n";
-    yaml += "status: inbox\n";
-    yaml += "growth: seedling\n";
-    return yaml;
-}
-
 module.exports = {
     requiredPrompt,
     optionalPrompt,
@@ -242,9 +188,6 @@ module.exports = {
     httpGetJson,
     fetchWithFallback,
     sanitizeTitle,
-    yamlQuote,
-    yamlField,
     mxUid,
     recapBlock,
-    buildBaseYaml,
 };

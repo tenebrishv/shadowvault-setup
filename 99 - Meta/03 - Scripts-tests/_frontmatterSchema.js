@@ -92,13 +92,13 @@ const VOCABULARY = {
     source: ["authors", "publish_date", "publisher", "isbn", "general_subject", "specific_subject",
              "url", "publication", "doi", "citekey", "keywords", "channel", "channel_url",
              "thumbnail", "watched", "released", "media", "mx-uid",
-             "platform", "host", "guest", "account", "tweet_text", "context", "led_here",
+             "platform", "show", "host", "guest", "account", "tweet_text", "context", "led_here",
              "unit", "lecturer", "lecture_num", "date_given",
              "director", "runtime", "series", "season", "episode"],
     // Series MOC / Season MOC fields. `series` is listed under `source` above
     // because the Episode note emits it too — the Season MOC carries the same
-    // key as its backlink. `episode_count` is the one field only a Season MOC
-    // has: TVmaze returns `episodeOrder` on the /seasons call, so it is free at
+    // key as its backlink. `episode_count` is carried by the Season MOC and
+    // the Podcast Show MOC: TVmaze returns `episodeOrder` on the /seasons call, so it is free at
     // capture time, and a Dataview count could only ever see the episodes
     // already captured.
     serial: ["episode_count"],
@@ -165,6 +165,13 @@ const TEMPLATES = {
     "(TEMPLATE) Season MOC": {
         typeValue: "moc",
         required: ["type", "tags", "series", "released", "episode_count", "aliases", "created"],
+    },
+
+    // --- Podcast Show MOC: the same schema again, one level shallower --------
+    "(TEMPLATE) Podcast Show MOC": {
+        typeValue: "moc",
+        required: ["type", "tags", "host", "general_subject", "episode_count", "url",
+                   "aliases", "created"],
     },
 
     // --- Entities: lightweight schema, no id/growth/status/review ---------
@@ -247,7 +254,7 @@ const EXEMPT_TEMPLATES = {
 };
 
 // ---------------------------------------------------------------------------
-// Source Capture output (rule 1). buildBaseYaml emits the fields common to
+// Source Capture output (rule 1). captureFrontmatter.baseFields emits the fields common to
 // every captured note; each module appends its own.
 //
 // NOTE the split against the templates above: capture emits `publish` and no
@@ -257,7 +264,7 @@ const EXEMPT_TEMPLATES = {
 
 const BASE_CAPTURE_FIELDS = ["tags", "publish", "aliases", "created", "id", "type", "review", "status", "growth"];
 
-// Date formats buildBaseYaml must request. The mocked tp.date.now returns its
+// Date formats baseFields must request. The mocked tp.date.now returns its
 // own format string (and "format:offset" when given an offset), so these assert
 // the format each field was built with — invisible to a real-date test.
 const BASE_CAPTURE_DATE_FORMATS = {
@@ -301,9 +308,16 @@ const CAPTURE = {
         required: ["platform", "channel", "url", "released", "watched"],
     },
     Podcast: {
-        // Show name(skip iTunes lookup), Title, Host, Guest, URL, Date, Subject
-        promptScript: ["", "Episode 42", "Host Name", "Guest Name", "https://podcast.example/42", "2022-11-11", "Philosophy"],
-        required: ["host", "guest", "url", "publish_date", "general_subject"],
+        // Needs the Show picker satisfied before its prompts. The Show MOC is
+        // seeded as already existing, so no stub is born down this path.
+        // Title, Host, Guest, URL, Date, Subject
+        suggestions: ["Philosophy Bites"],
+        promptScript: ["Episode 42", "Host Name", "Guest Name", "https://podcast.example/42", "2022-11-11", "Philosophy"],
+        mockApp: {
+            folders: { "04 - MOCS/Podcasts": ["Philosophy Bites"] },
+            files: { "04 - MOCS/Podcasts/Philosophy Bites.md": { frontmatter: {} } },
+        },
+        required: ["show", "host", "guest", "url", "publish_date", "general_subject"],
     },
     Tweet: {
         promptScript: ["https://twitter.com/someuser/status/2", "someuser", "Manual tweet text", "", ""],
@@ -338,10 +352,9 @@ const CAPTURE = {
         // Runtime, Studio, Genre, URL — and finally the always-asked platform.
         promptScript: ["Dune", "", "Denis Villeneuve", "2021", "155", "Legendary Pictures",
                        "Science fiction", "https://www.wikidata.org/entity/Q55712478", "Stremio"],
-        // `runtime` is the one field the module builds by hand, UNQUOTED, so
-        // Dataview compares it numerically. It is in this contract like any
-        // other, because the check here is on field NAMES — the quoting is
-        // pinned by sourceCaptureMovie.test.js.
+        // `runtime` is a number, so it is emitted UNQUOTED and Dataview compares
+        // it numerically. The check here is on field NAMES; its kind is pinned by
+        // sourceCaptureMovie.test.js.
         required: ["director", "runtime", "publisher", "general_subject", "released",
                    "platform", "url", "thumbnail", "watched"],
     },
@@ -371,7 +384,7 @@ const CAPTURE_TYPE_VALUES = { Thought: "thought", _default: "source" };
 // Inline-field contract (see docs/adr/0005).
 //
 // A capture module writes to TWO surfaces: the frontmatter it returns as
-// `yamlFields`, and the note `body`. Dataview reads BOTH — a `key:: value` in
+// `fields`, and the note `body`. Dataview reads BOTH — a `key:: value` in
 // the body declares a field just as a YAML key does, and merges same-named
 // declarations from the two surfaces into one array. So a module that writes
 // `channel:` in frontmatter and `channel::` in the body makes `p.channel` an

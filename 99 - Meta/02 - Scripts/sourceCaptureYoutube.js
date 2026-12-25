@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * YouTube capture: oEmbed auto-fetch with manual fallback.
- * Returns { noteTitle, yamlFields, body }, or null if cancelled.
+ * Returns { noteTitle, fields, body }, or null if cancelled.
  */
 module.exports = async function sourceCaptureYoutube(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, yamlField, sanitizeTitle, fetchWithFallback, mxUid, recapBlock } = helpers;
+    const { requiredPrompt, optionalPrompt, sanitizeTitle, fetchWithFallback, mxUid, recapBlock } = helpers;
     const url = await requiredPrompt(tp, "YouTube URL");
     if (!url) return null;
 
@@ -42,24 +42,25 @@ module.exports = async function sourceCaptureYoutube(tp, helpers) {
     data.url = url;
     const noteTitle = sanitizeTitle(data.yt_title);
 
-    let yamlFields = "";
-    yamlFields += yamlField("channel", data.yt_channel);
-    yamlFields += yamlField("channel_url", data.yt_chanurl);
-    yamlFields += yamlField("url", data.url);
-    // `media` + `mx-uid` together make THIS note Media Extended's media-note
-    // for the video, so MX stops spawning a duplicate under `media-lib/`.
-    // BOTH are required and the uid does the identifying: MX's parser reads
-    // `mx-uid` first and gives up before it ever looks at `media` (see
-    // helpers.mxUid for the full reasoning and the falsified assumption).
-    //
-    // `media` holds the same value as `url:` on purpose — `url` is the vault's
-    // canonical pointer that every source type carries and the dashboards read;
-    // `media` is a plugin integration key with a different consumer.
-    yamlFields += yamlField("media", data.url);
-    yamlFields += yamlField("mx-uid", mxUid());
-    yamlFields += yamlField("thumbnail", data.yt_thumb);
-    yamlFields += "watched: \"" + tp.date.now("YYYY-MM-DD") + "\"\n";
-    yamlFields += "released:\n";
+    const fields = {
+        channel: data.yt_channel,
+        channel_url: data.yt_chanurl,
+        url: data.url,
+        // `media` + `mx-uid` together make THIS note Media Extended's media-note
+        // for the video, so MX stops spawning a duplicate under `media-lib/`.
+        // BOTH are required and the uid does the identifying: MX's parser reads
+        // `mx-uid` first and gives up before it ever looks at `media` (see
+        // helpers.mxUid for the full reasoning and the falsified assumption).
+        //
+        // `media` holds the same value as `url:` on purpose — `url` is the vault's
+        // canonical pointer that every source type carries and the dashboards read;
+        // `media` is a plugin integration key with a different consumer.
+        media: data.url,
+        "mx-uid": mxUid(),
+        thumbnail: data.yt_thumb,
+        watched: tp.date.now("YYYY-MM-DD"),
+        released: "",
+    };
 
     // Plain markdown, not `key::` inline fields: every value here is already in
     // the frontmatter above, and `::` would declare a second copy that Dataview
@@ -111,5 +112,5 @@ module.exports = async function sourceCaptureYoutube(tp, helpers) {
     // earn one.
     body += recapBlock("video");
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle, fields, body };
 };

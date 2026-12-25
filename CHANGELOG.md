@@ -5,13 +5,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+> **After updating, run Templater's *Reload templates* or restart Obsidian.** Source
+> Capture uses three new shared scripts and stops with a notice until they are
+> loaded.
+
+### Added
+- **Podcast shows get their own note.** Podcast capture now starts by picking a show
+  from `04 - MOCS/Podcasts` or creating one from the new
+  `(TEMPLATE) Podcast Show MOC.md`, filled with its host, genres, episode count and
+  Apple Podcasts page. Each episode links to it through `show:`, so the show note
+  lists its episodes, and later captures skip the show search.
+
 ### Changed
+- **Capture modules return values, not YAML text.** Each `sourceCapture<Type>.js`
+  now returns `{ noteTitle, fields, body }`, and `captureFrontmatter.js` writes the
+  frontmatter. `yamlField`, `yamlQuote` and `buildBaseYaml` are gone from
+  `sourceCaptureHelpers.js`. **A capture module you wrote yourself has to be
+  ported**: return `fields` instead of `yamlFields`.
+- **Course, Unit, Person, Series, Season and Podcast Show notes are created by one
+  script**, `stubNotes.js`, so a typed name is always cleaned before it becomes a
+  filename. `catalogueLookup.js` does the same for the search-and-choose step of
+  Movie, Series and Podcast.
 - **Periodic notes: `periodicNoteHelpers.resolvePeriod` now covers all four
   periods** and returns every label, parent included. `parentLabel` and
   `resolveDailyAnchor` are gone and the returned names changed. **A periodic
   template you customised has to be ported.** The notes it produces are unchanged.
 
 ### Fixed
+- **Tweet capture: a backslash no longer breaks the note's frontmatter, and a tweet
+  with line breaks stays inside its quote.**
 - **The release manifest describes the files that ship.** It hashed the maintainer's
   Windows checkout (CRLF) while GitHub's zip holds LF, so 65 of 191 hashes in
   2.18.0 were wrong. Files nobody had touched looked modified on the next update:
@@ -24,6 +46,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **`update-vault.sh` stops when a copy fails.** It used to overwrite your file and
   report success even if the backup had failed. It also no longer runs stray
   commands after replacing itself with a longer version.
+- **Cancelling the source type picker shows "Cancelled."** instead of raising a
+  Templater error.
 - **Lecture capture: the Unit picker no longer shows units from a course whose
   name is a prefix of the one you picked.** `pickUnit` filtered units with a
   substring test (`stripped-course-field.includes(course)`) — so choosing

@@ -2,11 +2,8 @@
 /*
  * Tests for sourceCaptureSeries.js — the Series -> Season -> Episode hierarchy
  * (the Course -> Unit -> Lecture pattern applied to TV), the cascading keyless
- * TVmaze fetch that fills all three levels, and the two number fields emitted
- * UNQUOTED so Dataview sorts and compares them numerically.
- *
- * Line-break patterns are \r?\n throughout: Git checks this repo out with CRLF
- * on Windows, where an \n-only regex matches NOTHING and passes vacuously.
+ * TVmaze fetch that fills all three levels, and the fields that must be numbers
+ * so Dataview sorts and compares them numerically.
  */
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -14,7 +11,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const sourceCaptureSeries = require("../02 - Scripts/sourceCaptureSeries.js");
 const helpers = require("../02 - Scripts/sourceCaptureHelpers.js");
-const { createMockTp, installMockNotice, installMockFetch, jsonResponse, failingFetch } = require("./_testUtils.js");
+const { emit, link } = require("../02 - Scripts/captureFrontmatter.js");
+const { createMockTp, installMockNotice, installMockApp, installMockFetch, jsonResponse, failingFetch } = require("./_testUtils.js");
 
 const ALL_TEMPLATES = Object.values(sourceCaptureSeries.stubTemplates());
 
@@ -79,10 +77,8 @@ const ESTABLISHED = {
     },
 };
 
-const { installMockApp } = require("./_testUtils.js");
-
 function setup({ suggestions, prompts, vault = { folders: {}, files: {} } }) {
-    installMockNotice();
+    const notices = installMockNotice();
     const appHandles = installMockApp(vault);
     const tp = createMockTp({
         suggestions,
@@ -90,7 +86,7 @@ function setup({ suggestions, prompts, vault = { folders: {}, files: {} } }) {
         templates: ALL_TEMPLATES,
         vaultState: appHandles.state,
     });
-    return { tp, ...appHandles };
+    return { tp, notices, ...appHandles };
 }
 
 // --- the episode note -------------------------------------------------------
@@ -107,32 +103,27 @@ test("Series: an established series captures an episode with flat pointers to bo
 
     assert.equal(result.noteTitle, "Severance S02E03 – Who Is Alive");
     // BOTH levels, never a chain. Chaining (`season:` alone) was rejected in
-    // ADR 0011 as "option A" because it breaks one-hop metadata traversal —
-    // this mirrors sourceCaptureLecture.js, where a lecture carries `course:`
-    // AND `unit:`.
-    assert.match(result.yamlFields, /series: "\[\[Severance\]\]"\r?\n/);
-    assert.match(result.yamlFields, /season: "\[\[Severance S02\]\]"\r?\n/);
-    assert.match(result.yamlFields, /released: "2025-01-31"\r?\n/);
-    assert.match(result.yamlFields, /url: "https:\/\/www\.tvmaze\.com\/episodes\/2939703\/severance-2x03-who-is-alive"\r?\n/);
-    assert.match(result.yamlFields, /watched: "YYYY-MM-DD"\r?\n/);
+    // ADR 0011 as "option A" because it breaks one-hop metadata traversal.
+    assert.deepEqual(result.fields.series, link("Severance"));
+    assert.deepEqual(result.fields.season, link("Severance S02"));
+    assert.equal(result.fields.released, "2025-01-31");
+    assert.equal(result.fields.url, "https://www.tvmaze.com/episodes/2939703/severance-2x03-who-is-alive");
+    assert.equal(result.fields.watched, "YYYY-MM-DD");
     assert.equal(tp._calls.createNew.length, 0, "nothing to birth when both notes exist");
     assert.deepEqual(frontmatterEdits, [], "an existing Series/Season note is never rewritten");
 });
 
-test("Series: episode and runtime are emitted UNQUOTED, so Dataview sorts them numerically", async () => {
-    // The Season MOC lists its episodes with `SORT episode ASC`. Quoted, that
-    // sorts lexically and puts episode 10 before episode 9 — and `WHERE runtime
-    // < 60` is wrong the same way. helpers.yamlField always quotes, so these
-    // two fields are built by hand behind a digits-only guard.
+test("Series: episode and runtime are numbers, so Dataview sorts them numerically", async () => {
+    // The Season MOC lists its episodes with `SORT episode ASC`. As text, that
+    // puts episode 10 before episode 9 — and `WHERE runtime < 60` is wrong the
+    // same way.
     installTvmaze();
     const { tp } = setup({ suggestions: ["Severance"], prompts: ["2", "3"], vault: ESTABLISHED });
 
     const result = await sourceCaptureSeries(tp, helpers);
 
-    assert.match(result.yamlFields, /^episode: 3$/m);
-    assert.match(result.yamlFields, /^runtime: 53$/m);
-    assert.doesNotMatch(result.yamlFields, /episode: "/);
-    assert.doesNotMatch(result.yamlFields, /runtime: "/);
+    assert.equal(result.fields.episode, 3);
+    assert.equal(result.fields.runtime, 53);
 });
 
 test("Series: the note name keeps the episode's own title, minus filename-illegal characters", async () => {
@@ -177,7 +168,7 @@ test("Series: single-digit seasons and episodes are zero-padded in names", async
     const result = await sourceCaptureSeries(tp, helpers);
 
     assert.equal(result.noteTitle, "Severance S01E01 – Good News About Hell");
-    assert.match(result.yamlFields, /season: "\[\[Severance S01\]\]"\r?\n/);
+    assert.deepEqual(result.fields.season, link("Severance S01"));
 });
 
 // --- the cascade ------------------------------------------------------------
@@ -220,7 +211,7 @@ test("Series: a brand-new series births both MOCs from their templates, filled f
             },
         },
     ]);
-    assert.match(result.yamlFields, /series: "\[\[Severance\]\]"\r?\n/);
+    assert.deepEqual(result.fields.series, link("Severance"));
 });
 
 test("Series: episode_count is stored as a NUMBER, from the season's episodeOrder", async () => {
@@ -249,8 +240,7 @@ test("Series: a new series takes TVmaze's canonical name, not what was typed", a
 
     const result = await sourceCaptureSeries(tp, helpers);
 
-    assert.match(result.yamlFields, /series: "\[\[Severance\]\]"\r?\n/);
-    assert.doesNotMatch(result.yamlFields, /\[\[severance\]\]/);
+    assert.deepEqual(result.fields.series, link("Severance"));
 });
 
 test("Series: an EXISTING series keeps its note name, or the wikilink would dangle", async () => {
@@ -261,16 +251,14 @@ test("Series: an EXISTING series keeps its note name, or the wikilink would dang
 
     const result = await sourceCaptureSeries(tp, helpers);
 
-    assert.match(result.yamlFields, /series: "\[\[Severance\]\]"\r?\n/);
-    assert.match(result.yamlFields, /season: "\[\[Severance S02\]\]"\r?\n/);
+    assert.deepEqual(result.fields.series, link("Severance"));
+    assert.deepEqual(result.fields.season, link("Severance S02"));
 });
 
 test("Series: season notes are series-qualified, which is what sidesteps the flat-folder collision", async () => {
-    // 04 - MOCS/Seasons is flat and createStub returns early when the path
-    // exists, so a bare "S02" would silently reuse another series' season note
-    // with the wrong `series:` field. Every series has an S02. (The same latent
-    // bug in Lecture's Units is real, pre-existing, and tracked as #58 — this
-    // sidesteps it here rather than fixing it there.)
+    // 04 - MOCS/Seasons is flat and existing notes are left alone, so a bare
+    // "S02" would silently reuse another series' season note with the wrong
+    // `series:` field. Every series has an S02.
     installTvmaze({ shows: [{ ...SEVERANCE, name: "Andor", id: 41567 }] });
     const { tp } = setup({ suggestions: ["➕ Create New"], prompts: ["andor", "2", "3"] });
 
@@ -334,12 +322,11 @@ test("Series: several matching shows raise a picker labelled name, year and chan
     const result = await sourceCaptureSeries(tp, helpers);
 
     assert.deepEqual(offered, ["Severance (2022) — Apple TV", "Severance Pay (2019) — BBC"]);
-    assert.match(result.yamlFields, /released: "2025-01-31"\r?\n/);
+    assert.equal(result.fields.released, "2025-01-31");
 });
 
 test("Series: an empty search result is a miss, not a success", async () => {
-    // TVmaze answers a miss with HTTP 200 and [], so httpGetJson returns
-    // happily — only an explicit throw reaches the manual path.
+    // TVmaze answers a miss with HTTP 200 and [].
     installTvmaze({ shows: [] });
     const { tp } = setup({
         suggestions: ["Severance"],
@@ -352,8 +339,8 @@ test("Series: an empty search result is a miss, not a success", async () => {
     const result = await sourceCaptureSeries(tp, helpers);
 
     assert.equal(result.noteTitle, "Severance S02E03 – Who Is Alive");
-    assert.match(result.yamlFields, /^runtime: 53$/m);
-    assert.match(result.yamlFields, /url: "https:\/\/example\.com\/ep"\r?\n/);
+    assert.equal(result.fields.runtime, 53);
+    assert.equal(result.fields.url, "https://example.com/ep");
 });
 
 test("Series: a network failure falls back to manual entry", async () => {
@@ -379,7 +366,7 @@ test("Series: a failing seasons call still captures the episode, with a thinner 
 
     const result = await sourceCaptureSeries(tp, helpers);
 
-    assert.match(result.yamlFields, /released: "2025-01-31"\r?\n/, "the episode is unaffected");
+    assert.equal(result.fields.released, "2025-01-31", "the episode is unaffected");
     const season = frontmatterEdits.find(e => e.path.includes("Seasons"));
     assert.deepEqual(season.frontmatter, { series: "[[Severance]]" },
         "empty fills are dropped rather than written as blanks");
@@ -387,7 +374,7 @@ test("Series: a failing seasons call still captures the episode, with a thinner 
 
 test("Series: a failing episode call prompts for just the episode's own fields", async () => {
     installTvmaze({ episode: null });
-    const { tp } = setup({
+    const { tp, notices } = setup({
         suggestions: ["Severance"],
         prompts: ["2", "3", "Who Is Alive?", "2025-01-31", "53"],
         vault: ESTABLISHED,
@@ -396,7 +383,8 @@ test("Series: a failing episode call prompts for just the episode's own fields",
     const result = await sourceCaptureSeries(tp, helpers);
 
     assert.equal(result.noteTitle, "Severance S02E03 – Who Is Alive");
-    assert.match(result.yamlFields, /^runtime: 53$/m);
+    assert.equal(result.fields.runtime, 53);
+    assert.ok(notices.includes("Could not fetch that episode. Enter its details manually."));
 });
 
 test("Series: sends a descriptive User-Agent, as TVmaze asks", async () => {
@@ -411,6 +399,71 @@ test("Series: sends a descriptive User-Agent, as TVmaze asks", async () => {
     }
 });
 
+// --- season 0, and other zeros ----------------------------------------------
+
+test("Series: season 0, where TVmaze files the specials, is captured like any other", async () => {
+    const requests = installTvmaze({
+        seasons: [{ number: 0, premiereDate: "2022-01-01", episodeOrder: 0 }, ...SEASONS],
+        episode: { ...EPISODE, season: 0, number: 0, runtime: 0 },
+    });
+    const { tp, frontmatterEdits } = setup({
+        suggestions: ["➕ Create New"],
+        // Nothing left for a runtime prompt: 0 is an answer, not a gap.
+        prompts: ["severance", "0", "0"],
+    });
+
+    const result = await sourceCaptureSeries(tp, helpers);
+
+    assert.equal(result.noteTitle, "Severance S00E00 – Who Is Alive");
+    assert.deepEqual(result.fields.season, link("Severance S00"));
+    assert.equal(result.fields.episode, 0);
+    assert.equal(result.fields.runtime, 0);
+    assert.match(result.body, /^> \*\*Runtime:\*\* 0 min$/m);
+    assert.ok(requests.some(r => r.url.endsWith("episodebynumber?season=0&number=0")));
+    const season = frontmatterEdits.find(e => e.path.includes("Seasons"));
+    assert.deepEqual(season.frontmatter, { series: "[[Severance]]", released: "2022-01-01", episode_count: 0 });
+});
+
+test("Series: a season's link and its file agree when the series name needs cleaning", async () => {
+    // A series note made by hand may hold characters a new filename cannot.
+    installTvmaze();
+    const { tp } = setup({
+        suggestions: ["Who #1"],
+        prompts: ["2", "3"],
+        vault: {
+            folders: { "04 - MOCS/Series": ["Who #1"] },
+            files: { "04 - MOCS/Series/Who #1.md": { frontmatter: {} } },
+        },
+    });
+
+    const result = await sourceCaptureSeries(tp, helpers);
+
+    assert.deepEqual(result.fields.series, link("Who #1"));
+    assert.deepEqual(result.fields.season, link("Who 1 S02"));
+    assert.deepEqual(tp._calls.createNew.map(c => c.filename), ["Who 1 S02"]);
+    assert.match(result.body, /^> \*\*Season:\*\* \[\[Who 1 S02\]\]$/m);
+});
+
+// --- the emitted frontmatter ------------------------------------------------
+
+test("Series: the emitted frontmatter links both levels and leaves numbers unquoted", async () => {
+    installTvmaze();
+    const { tp } = setup({ suggestions: ["Severance"], prompts: ["2", "3"], vault: ESTABLISHED });
+
+    const { fields } = await sourceCaptureSeries(tp, helpers);
+
+    assert.equal(emit(fields), [
+        'series: "[[Severance]]"',
+        'season: "[[Severance S02]]"',
+        "episode: 3",
+        'released: "2025-01-31"',
+        "runtime: 53",
+        'url: "https://www.tvmaze.com/episodes/2939703/severance-2x03-who-is-alive"',
+        'watched: "YYYY-MM-DD"',
+        "",
+    ].join("\n"));
+});
+
 // --- cancellation and input hygiene -----------------------------------------
 
 test("Series: cancelling the series picker aborts before any prompt or fetch", async () => {
@@ -419,6 +472,15 @@ test("Series: cancelling the series picker aborts before any prompt or fetch", a
 
     assert.equal(await sourceCaptureSeries(tp, helpers), null);
     assert.deepEqual(requests, []);
+});
+
+test("Series: dismissing the show picker cancels instead of asking for the details by hand", async () => {
+    installTvmaze({ shows: [SEVERANCE, { ...SEVERANCE, id: 1, name: "Severance Pay" }] });
+    const { tp, notices } = setup({ suggestions: ["Severance", null], prompts: ["2", "3"], vault: ESTABLISHED });
+
+    assert.equal(await sourceCaptureSeries(tp, helpers), null);
+    assert.equal(notices.at(-1), "Cancelled.");
+    assert.deepEqual(tp._calls.createNew, []);
 });
 
 test("Series: a non-numeric season is re-asked rather than silently dropped", async () => {
@@ -433,7 +495,7 @@ test("Series: a non-numeric season is re-asked rather than silently dropped", as
 
     const result = await sourceCaptureSeries(tp, helpers);
 
-    assert.match(result.yamlFields, /season: "\[\[Severance S02\]\]"\r?\n/);
+    assert.deepEqual(result.fields.season, link("Severance S02"));
     assert.equal(tp._calls.prompts.filter(p => /Season Number/.test(p)).length, 2, "re-asked once");
 });
 
@@ -445,8 +507,8 @@ test("Series: emits neither media nor mx-uid", async () => {
 
     const result = await sourceCaptureSeries(tp, helpers);
 
-    assert.doesNotMatch(result.yamlFields, /^media:/m);
-    assert.doesNotMatch(result.yamlFields, /^mx-uid:/m);
+    assert.ok(!("media" in result.fields));
+    assert.ok(!("mx-uid" in result.fields));
 });
 
 // --- the body ---------------------------------------------------------------

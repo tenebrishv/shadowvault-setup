@@ -95,14 +95,19 @@ MOCs. See [ADR 0013](../../docs/adr/0013-tv-containment-hierarchy.md).
 
 ### Podcast Automation
 
-Podcast capture asks for a show name, then narrows:
+Podcast capture starts from the show, then narrows:
 
-- Searches Apple's keyless iTunes Search API for the show and offers the matches
+- Offers the shows already in `04 - MOCS/Podcasts`, or **Create New**
+- Searches Apple's keyless iTunes Search API for a new show and offers the matches; a
+  show whose note already holds its Apple Podcasts URL skips that search
 - Lists that show's episodes to pick from; because the episode lookup only
   returns recent episodes, the picker also offers **Search by episode title**
   for anything further back, and **Enter by hand** at any point
 - Fills `title`, `url` (the Apple Podcasts episode page), `publish_date` and
   `general_subject` from the chosen episode
+
+A new show gets its own note from `(TEMPLATE) Podcast Show MOC.md`, filled with the
+host, genres, episode count and URL. The episode links to it through `show:`.
 
 Two fields deliberately stay human:
 
@@ -129,18 +134,21 @@ rejected TMDb over. Don't add a `thumbnail` field here from iTunes.
 
 `(TEMPLATE) Source Capture.md` is a **one-line adapter** — it awaits `tp.user.sourceCaptureOrchestrator(tp)` and assigns the result to `tR`, and that is all it does. The orchestration itself (type picker, type registry, dispatch, frontmatter/body assembly, file rename) lives in `sourceCaptureOrchestrator.js`, so the most integration-prone logic in the vault is reachable by the mocked-`tp` test suite instead of only being exercisable by hand in Obsidian. Keep the template to that one line — anything added there is untestable by definition.
 
-All type-specific logic (prompts, auto-fetch, YAML fields, note body) lives in `99 - Meta/02 - Scripts/`:
+All type-specific logic (prompts, auto-fetch, field values, note body) lives in `99 - Meta/02 - Scripts/`:
 
 | File | Responsibility |
 |------|-----------------|
 | `sourceCaptureOrchestrator.js` | The type registry, the type picker, dispatch to the per-type module, note assembly, and the rename to `<prefix> <clean title>.md` |
-| `sourceCaptureHelpers.js` | Shared prompt helpers (`requiredPrompt`, `optionalPrompt`, `datePrompt`), `fetchWithFallback` (the try-fetch → manual-fallback skeleton every auto-fetching type uses), `sanitizeTitle` (the single filename cleaner), the `yamlField` formatter, and `buildBaseYaml` (the frontmatter fields common to every capture type) |
+| `sourceCaptureHelpers.js` | Shared prompt helpers (`requiredPrompt`, `optionalPrompt`, `datePrompt`), `fetchWithFallback` (the try-fetch → manual-fallback skeleton every auto-fetching type uses), `sanitizeTitle` (the single filename cleaner), and `httpGetJson` |
+| `captureFrontmatter.js` | Turns the values a module returns into YAML: text is quoted and escaped, a number is written bare, `link(name)` becomes a wikilink. Also writes the frontmatter fields common to every capture type |
+| `stubNotes.js` | Container notes (Course, Unit, Person, Series, Season, Podcast Show): pick an existing one or create it from its template, with the name cleaned and existing notes left alone |
+| `catalogueLookup.js` | The search → choose → enrich → manual flow for types whose search can match several works, and the User-Agent sent to those APIs |
 | `sourceCaptureBook.js` | Book — Open Library ISBN lookup + manual fallback |
 | `sourceCaptureArticle.js` | Article — Microlink URL metadata + manual fallback |
 | `sourceCapturePaper.js` | Paper — CrossRef DOI lookup + manual fallback |
 | `sourceCaptureYoutube.js` | YouTube — oEmbed lookup + manual fallback |
 | `sourceCaptureVideo.js` | Video (non-YouTube) — manual |
-| `sourceCapturePodcast.js` | Podcast — keyless iTunes Search show picker, then an episode picker, with a title-search rung for back-catalogue episodes and a manual fallback |
+| `sourceCapturePodcast.js` | Podcast — show picker-or-create flow with a keyless iTunes Search fetch, then an episode picker, with a title-search rung for back-catalogue episodes and a manual fallback |
 | `sourceCaptureTweet.js` | Tweet — oEmbed lookup + manual fallback |
 | `sourceCaptureThought.js` | Thought — manual |
 | `sourceCaptureLecture.js` | Lecture — Course/Unit/Lecturer picker-or-create flow plus lecture details |
@@ -148,15 +156,15 @@ All type-specific logic (prompts, auto-fetch, YAML fields, note body) lives in `
 | `sourceCaptureSeries.js` | Series — Series/Season picker-or-create flow plus a cascading keyless TVmaze fetch that fills all three levels |
 | `moveSourceNote.js` | Not capture — the [Move Source Note](#filing-a-note-move-source-note) command, which files a captured note out of the Inbox using the registry's `folder` column |
 
-Each per-type module is a Templater User Script: `module.exports` is an `async function(tp, helpers)` that prompts/fetches as needed and returns `{ noteTitle, yamlFields, body }`, or `null` if the user cancels. This requires Templater's **User Scripts Folder** setting to point at `99 - Meta/02 - Scripts` (already configured in this vault's `.obsidian/plugins/templater-obsidian/data.json`) — after pulling changes to these scripts, run Obsidian's **Templater: Reload templates** command (or restart Obsidian) so it picks them up.
+Each per-type module is a Templater User Script: `module.exports` is an `async function(tp, helpers)` that prompts/fetches as needed and returns `{ noteTitle, fields, body }`, or `null` if the user cancels. `fields` is a plain object of frontmatter values in the order they should appear; modules never write YAML text. They reach the shared scripts through `tp.user`. This requires Templater's **User Scripts Folder** setting to point at `99 - Meta/02 - Scripts` (already configured in this vault's `.obsidian/plugins/templater-obsidian/data.json`) — after pulling changes to these scripts, run Obsidian's **Templater: Reload templates** command (or restart Obsidian) so it picks them up.
 
-A sibling folder, `99 - Meta/03 - Scripts-tests/`, holds a Node-based unit test suite (mocked `tp`/`app`/`fetch`) for these modules — see its `README.md` for how to run it. It's a sibling of, not nested inside, `02 - Scripts/`, so Templater never tries to load the test files as `tp.user.*` functions.
+A sibling folder, `99 - Meta/03 - Scripts-tests/`, holds a Node-based unit test suite (mocked `tp`/`app`/`requestUrl`) for these modules — see its `README.md` for how to run it. It's a sibling of, not nested inside, `02 - Scripts/`, so Templater never tries to load the test files as `tp.user.*` functions.
 
 ### Adding a new source type
 
 Two steps, no more:
 
-1. Create `99 - Meta/02 - Scripts/sourceCapture<Type>.js` following the existing pattern (`async function(tp, helpers)` returning `{ noteTitle, yamlFields, body }` or `null`). If it auto-fetches, build it on `helpers.fetchWithFallback` rather than hand-rolling the try/catch — that is what keeps the Notice wording and the fallback behaviour identical across types.
+1. Create `99 - Meta/02 - Scripts/sourceCapture<Type>.js` following the existing pattern (`async function(tp, helpers)` returning `{ noteTitle, fields, body }` or `null`). If it auto-fetches, build it on `helpers.fetchWithFallback`, or on `tp.user.catalogueLookup.lookup` when a search can return several matches, rather than hand-rolling the try/catch — that is what keeps the Notice wording and the fallback behaviour identical across types.
 2. Add **one row** to `TYPE_REGISTRY` in `sourceCaptureOrchestrator.js`:
 
 ```js

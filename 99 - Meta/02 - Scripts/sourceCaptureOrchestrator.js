@@ -13,11 +13,11 @@
  * "Insert Template" picker lists everything under templates_folder, so .js
  * files nested there would show up as selectable templates.
  *
- * Per-type capture logic (prompts / auto-fetch / YAML / body) lives in
+ * Per-type capture logic (prompts / auto-fetch / fields / body) lives in
  * sourceCapture<Type>.js. Each module is
- *   async (tp, helpers) => { noteTitle, yamlFields, body } | null
- * where null means the user cancelled. Shared prompt/YAML/title helpers live
- * in sourceCaptureHelpers.js.
+ *   async (tp, helpers) => { noteTitle, fields, body } | null
+ * where null means the user cancelled. Shared prompt/title helpers live in
+ * sourceCaptureHelpers.js, and captureFrontmatter.js writes `fields` as YAML.
  */
 
 // The single type registry: one row per source type, replacing the five
@@ -62,6 +62,11 @@ const TYPE_REGISTRY = [
     { name: "Series",  icon: "📺 Series",  tag: "source/episode", prefix: "»", folder: "01 - Sources/Series",   capturer: "sourceCaptureSeries" },
 ];
 
+// Scripts the capture modules reach through tp.user. A vault updated to a
+// version that adds one lacks it until Templater reloads, and finding that out
+// halfway through a capture would throw away the answers already given.
+const SHARED_SCRIPTS = ["captureFrontmatter", "stubNotes", "catalogueLookup"];
+
 // How long the deferred rename waits for Templater to put the note on disk,
 // and how often it looks. Five seconds is far past any observed write; the
 // timeout exists so a note that never lands still gets its filename rather
@@ -90,25 +95,18 @@ let renameTask = null;
 // So the rename is handed to a background task instead of awaited, and that
 // task waits for the body to appear on disk before touching the filename.
 // `marker` is the note's first body line — its presence is what "Templater has
-// finished writing" looks like from outside.
-//
-// Polling is skipped when app.vault.read is unavailable: that is the unit test
-// environment, whose fake vault holds no file contents. Same runtime-detection
-// fallback, for the same reason, as sourceCaptureHelpers.httpGetJson's
-// requestUrl/fetch branch.
+// finished writing" looks like from outside. A note with no body has an empty
+// marker, which any read satisfies: there is nothing for the rename to lose.
 async function renameAfterWrite(file, newPath, marker) {
-    const canPoll = Boolean(marker) && typeof app.vault.read === "function";
     const deadline = Date.now() + WRITE_TIMEOUT_MS;
     for (;;) {
-        // Wait FIRST, unconditionally — an await placed after the check would
-        // let the degraded no-poll path rename synchronously, right back inside
-        // the template run this whole function exists to get out of.
+        // Wait FIRST: the template has not returned yet when this is called, so
+        // the first look at the disk is never worth taking.
         await new Promise(resolve => setTimeout(resolve, WRITE_POLL_MS));
-        if (!canPoll) break;
-        let onDisk = "";
+        let onDisk = null;
         // A read mid-write is a reason to look again, not to give up.
-        try { onDisk = await app.vault.read(file); } catch (e) { onDisk = ""; }
-        if (onDisk.includes(marker) || Date.now() >= deadline) break;
+        try { onDisk = await app.vault.read(file); } catch (e) { onDisk = null; }
+        if (onDisk?.includes(marker) || Date.now() >= deadline) break;
     }
     // This runs outside Templater's error wrapper now, so a failed rename must
     // report itself — otherwise it is an unhandled rejection in the console and
@@ -120,10 +118,18 @@ async function renameAfterWrite(file, newPath, marker) {
     }
 }
 
+function noticeNotLoaded(script) {
+    new Notice(`Capture module "${script}" is not loaded. Run Templater's "Reload templates".`, 5000);
+}
+
 // Returns the assembled note as a string for the template to assign to tR,
 // or "" when the user cancelled (at the type picker or inside a module).
 module.exports = async function sourceCaptureOrchestrator(tp) {
     renameTask = null;
+
+    const missing = SHARED_SCRIPTS.find(name => !tp.user[name]);
+    if (missing) { noticeNotLoaded(missing); return ""; }
+
     const helpers = tp.user.sourceCaptureHelpers;
 
     // Captured before dispatch, and held for the whole run: Lecture and Series
@@ -137,7 +143,7 @@ module.exports = async function sourceCaptureOrchestrator(tp) {
     const typeName = await tp.system.suggester(
         TYPE_REGISTRY.map(row => row.icon),
         TYPE_REGISTRY.map(row => row.name),
-        true,
+        false, // return null on cancel rather than throw, so the notice below runs
         "What type of source is this?",
     );
     if (!typeName) { new Notice("Cancelled."); return ""; }
@@ -148,19 +154,15 @@ module.exports = async function sourceCaptureOrchestrator(tp) {
     // --- STEP 2: COLLECT FIELDS (delegated to the per-type module) ---
 
     const capture = tp.user[type.capturer];
-    if (typeof capture !== "function") {
-        new Notice(`Capture module "${type.capturer}" is not loaded. Run Templater's "Reload templates".`, 5000);
-        return "";
-    }
+    if (typeof capture !== "function") { noticeNotLoaded(type.capturer); return ""; }
 
     const result = await capture(tp, helpers);
     if (!result) return "";
-    const { noteTitle, yamlFields, body } = result;
+    const { noteTitle, body } = result;
 
     // --- STEP 3: BUILD NOTE ---
 
-    const baseYaml = helpers.buildBaseYaml(tp, { tag: type.tag, typeName: type.name, noteTitle });
-    const note = baseYaml + yamlFields + "---\n\n" + body;
+    const note = tp.user.captureFrontmatter.compose(tp, type, result);
 
     // --- STEP 4: RENAME FILE (deferred — deliberately not awaited) ---
 

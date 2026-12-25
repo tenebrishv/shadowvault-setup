@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Tweet capture: oEmbed auto-fetch with manual fallback.
- * Returns { noteTitle, yamlFields, body }, or null if cancelled.
+ * Returns { noteTitle, fields, body }, or null if cancelled.
  */
 module.exports = async function sourceCaptureTweet(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, datePrompt, yamlField, sanitizeTitle, fetchWithFallback } = helpers;
+    const { requiredPrompt, optionalPrompt, datePrompt, sanitizeTitle, fetchWithFallback } = helpers;
     const url = await requiredPrompt(tp, "Tweet URL");
     if (!url) return null;
 
@@ -34,21 +34,19 @@ module.exports = async function sourceCaptureTweet(tp, helpers) {
 
     const noteTitle = sanitizeTitle(data.account + " — " + tp.date.now("YYYY-MM-DD"));
 
-    let yamlFields = "";
-    yamlFields += yamlField("account", data.account);
-    yamlFields += yamlField("url", data.url);
-    yamlFields += yamlField("keywords", data.keywords);
-    yamlFields += yamlField("publish_date", data.publish_date);
-    if (data.tweet_text) {
-        // Escape double quotes inside the tweet text
-        const safeText = data.tweet_text.replace(/"/g, '\\"');
-        yamlFields += `tweet_text: "${safeText}"\n`;
-    }
+    const fields = {
+        account: data.account,
+        url: data.url,
+        keywords: data.keywords,
+        publish_date: data.publish_date,
+    };
+    if (data.tweet_text) fields.tweet_text = data.tweet_text;
 
     let body = `# ${noteTitle}\n\n`;
-    // Tweet text as a blockquote (always works, searchable, offline)
+    // Tweet text as a blockquote (always works, searchable, offline). Every line
+    // needs its own `> `, or it falls out of the callout.
     if (data.tweet_text) {
-        body += `> [!quote] Tweet\n> ${data.tweet_text}\n\n`;
+        body += `> [!quote] Tweet\n> ${data.tweet_text.replace(/\r\n|\r|\n/g, "\n> ")}\n\n`;
     } else {
         body += `> [!quote] Tweet\n> *(text not available)*\n\n`;
     }
@@ -56,5 +54,5 @@ module.exports = async function sourceCaptureTweet(tp, helpers) {
     body += `🔗 [Open original tweet](${data.url})\n\n`;
     body += "---\n\n## Notes\n\n- \n";
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle, fields, body };
 };

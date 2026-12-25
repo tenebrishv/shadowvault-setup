@@ -5,26 +5,75 @@
  * Not a test file itself (no ".test.js" suffix) so `node --test` won't try
  * to run it directly.
  *
- * These mock only the surface each module actually touches:
+ * They cover only the surface each module touches, but that much behaves as
+ * Obsidian and Templater do, so a test cannot pass on a path the app never
+ * takes:
  *   - tp.system.prompt / tp.system.suggester (scripted answers, in call order)
  *   - tp.date.now (returns a deterministic marker instead of a real date)
  *   - tp.file.title / tp.file.rename (periodicNoteHelpers.js only)
  *   - tp.file.find_tfile / tp.file.create_new (Lecture stub creation)
- *   - tp.user (orchestrator only — the shared helpers plus a stub capturer)
+ *   - tp.user (every real user script, as Templater supplies them)
  *   - app.workspace.getActiveFile / app.fileManager.renameFile (orchestrator)
  *   - global Notice (no-op, records messages)
- *   - global fetch (scripted per test)
- *   - a fake app.vault / app.metadataCache (Lecture module only)
+ *   - global requestUrl (scripted per test)
+ *   - a fake app.vault / app.metadataCache, with file contents
+ *   - Templater's own write of the finished note (insertTemplate, below)
  *   - global moment (periodicNoteHelpers.js only — a chainable spy, not real
  *     calendar arithmetic; see installMockMoment)
  */
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const SCRIPTS_DIR = path.join(__dirname, "..", "02 - Scripts");
+
+// Loads one user script under the rule Templater's own loader applies: the
+// export is a function, or an object holding nothing but functions.
+function loadUserScript(basename) {
+    const exported = require(path.join(SCRIPTS_DIR, `${basename}.js`));
+    const valid = typeof exported === "function"
+        || (exported && typeof exported === "object"
+            && Object.values(exported).every(value => typeof value === "function"));
+    if (!valid) {
+        throw new Error(`${basename}.js must export a function or an object of functions, or Templater rejects it`);
+    }
+    return exported;
+}
+
+// The tp.user surface: every script in "02 - Scripts", with `overrides` on top.
+// Each script loads on first use, so one that is broken fails only the tests
+// that reach it. An override of undefined stands for a script Templater has not
+// loaded.
+function userScripts(overrides) {
+    const user = {};
+    for (const file of fs.readdirSync(SCRIPTS_DIR)) {
+        if (!file.endsWith(".js")) continue;
+        const basename = file.slice(0, -".js".length);
+        Object.defineProperty(user, basename, {
+            get: () => loadUserScript(basename),
+            enumerable: true,
+            configurable: true,
+        });
+    }
+    for (const [name, value] of Object.entries(overrides || {})) {
+        Object.defineProperty(user, name, { value, enumerable: true, configurable: true, writable: true });
+    }
+    return user;
+}
+
+// What Templater's prompt and suggester do with a dismissed modal: null, unless
+// the caller asked for a throw.
+function answer(value, throwOnCancel) {
+    if (value === null && throwOnCancel) throw new Error("Cancelled prompt");
+    return value;
+}
 
 // `templates`: template basenames tp.file.find_tfile should resolve.
 // `vaultState`: the `state` handle returned by installMockApp — when given,
 // tp.file.create_new registers the new note there so later
 // app.vault.getAbstractFileByPath / processFrontMatter calls can find it.
-// `user`: the tp.user.* surface — shared helpers plus per-type capture modules.
-// The orchestrator resolves its capturer through this, so tests can hand it a
+// `user`: tp.user.* entries that replace or add to the real scripts. The
+// orchestrator resolves its capturer through tp.user, so tests can hand it a
 // stub capturer instead of driving a real module's prompts.
 function createMockTp({ prompts = [], suggestions = [], fileTitle, templates = [], vaultState = null, user = null } = {}) {
     const promptQueue = [...prompts];
@@ -36,23 +85,23 @@ function createMockTp({ prompts = [], suggestions = [], fileTitle, templates = [
     const calls = { prompts: [], promptDefaults: [], suggestions: [], suggesterChoices: [], renames: [], createNew: [] };
 
     return {
-        ...(user ? { user } : {}),
+        user: userScripts(user),
         system: {
-            async prompt(message, defaultValue) {
+            async prompt(message, defaultValue, throwOnCancel = false) {
                 calls.prompts.push(message);
                 calls.promptDefaults.push(defaultValue);
                 if (promptQueue.length === 0) {
                     throw new Error(`tp.system.prompt("${message}") called with no scripted answer left`);
                 }
-                return promptQueue.shift();
+                return answer(promptQueue.shift(), throwOnCancel);
             },
-            async suggester(displayItems, actualValues, throwOnCancel, placeholder) {
+            async suggester(displayItems, actualValues, throwOnCancel = false, placeholder = "") {
                 calls.suggestions.push(placeholder);
                 calls.suggesterChoices.push(displayItems);
                 if (suggestionQueue.length === 0) {
                     throw new Error(`tp.system.suggester(${placeholder}) called with no scripted answer left`);
                 }
-                return suggestionQueue.shift();
+                return answer(suggestionQueue.shift(), throwOnCancel);
             },
         },
         date: {
@@ -122,30 +171,60 @@ function installMockNotice() {
     return messages;
 }
 
+// Scripts the network. `handler` gets (url, { headers }) and returns a
+// jsonResponse(...), or throws to stand for being offline.
+//
+// It is installed as Obsidian's requestUrl, whose result differs from fetch's:
+// `json` is a property, and a 4xx/5xx throws unless the caller passed
+// `throw: false`. The browser fetch is replaced by one that refuses, since in
+// Obsidian it is subject to CORS and no script may rely on it.
 function installMockFetch(handler) {
-    globalThis.fetch = async (url, ...rest) => handler(url, ...rest);
+    globalThis.requestUrl = async (request) => {
+        const { url, headers = {}, throw: throwOnError = true } =
+            typeof request === "string" ? { url: request } : request;
+        const response = await handler(url, { headers });
+        if (throwOnError && response.status >= 400) {
+            throw new Error(`Request failed, status ${response.status}`);
+        }
+        return { status: response.status, json: await response.json() };
+    };
+    globalThis.fetch = async (url) => {
+        throw new Error(`fetch("${url}") called: user scripts must use requestUrl`);
+    };
 }
 
-function jsonResponse(data, { ok = true } = {}) {
-    return { ok, json: async () => data };
+function jsonResponse(data, { ok = true, status = ok ? 200 : 500 } = {}) {
+    return { ok, status, json: async () => data };
 }
 
 function failingFetch() {
     installMockFetch(async () => { throw new Error("network error (mocked)"); });
 }
 
+// How long Templater takes to put each half of a note on disk. The second is its
+// own hard-coded wait before saving; the first only has to be shorter.
+const FRONTMATTER_WRITE_MS = 10;
+const BODY_SAVE_MS = 100;
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
 // Fake app.vault / app.metadataCache / app.fileManager for the Lecture module
 // and moveSourceNote.js.
 // folders: { "04 - MOCS/Courses": ["Existing Course"] } - basenames present in that folder
-// files:   { "04 - MOCS/Courses/Existing Course.md": { frontmatter: {...} } } - existence + frontmatter
-// Returns { created, createdFolders, frontmatterEdits, renames, state, activeFile }:
+// files:   { "04 - MOCS/Courses/Existing Course.md": { frontmatter: {...}, content: "..." } }
+//          - existence + frontmatter, and optionally the text app.vault.read returns
+// Returns { created, createdFolders, frontmatterEdits, renames, state, activeFile,
+//           insertTemplate, contentOf }:
 //   created         — direct app.vault.create calls (should stay empty now that
 //                     stubs are born from template files)
 //   createdFolders  — every app.vault.createFolder path, in call order
 //   frontmatterEdits — every processFrontMatter application, as { path, frontmatter }
 //   renames         — every fileManager.renameFile call, as { from, to }
 //   state           — live { folders, files }; pass as createMockTp's vaultState
-//   activeFile      — the file getActiveFile() returns
+//   activeFile      — the file getActiveFile() returns; renaming it updates its
+//                     path in place, as Obsidian does with a TFile
+//   insertTemplate  — runs a template against the active file; see below
+//   contentOf       — the text on disk at a path, or undefined
 // `activeFile`: what app.workspace.getActiveFile() returns — the note the
 // orchestrator renames once capture succeeds, and the note moveSourceNote
 // files. Defaults to a note sitting in 00 - Inbox, which is where Source
@@ -158,6 +237,7 @@ function installMockApp({ folders = {}, files = {}, activeFile } = {}) {
     const frontmatterEdits = [];
     const renames = [];
     const state = { folders, files };
+    const contents = new Map(Object.entries(files).map(([p, file]) => [p, file.content ?? ""]));
     const active = activeFile ?? {
         path: "00 - Inbox/Untitled.md",
         basename: "Untitled",
@@ -165,6 +245,38 @@ function installMockApp({ folders = {}, files = {}, activeFile } = {}) {
         extension: "md",
         parent: { path: "00 - Inbox" },
     };
+    if (!contents.has(active.path)) contents.set(active.path, "");
+
+    // True from the start of a template run until Templater has saved the body.
+    let bodyUnsaved = false;
+    let bodyLost = false;
+
+    // Runs `template` (async () => tR) and writes its result to the active file
+    // the way Templater's append_template_to_active_file does. The template has
+    // to return first. Its frontmatter then goes to the file, while its body
+    // sits in the editor until a save 100 ms later.
+    //
+    // Renaming the note before that save makes Obsidian reload the editor from
+    // disk, which discards the body and raises no error. The rename need not
+    // happen after the template returns: one made during the run is still being
+    // processed when the write starts, and has the same effect.
+    //
+    // Resolves to tR once everything is on disk.
+    async function insertTemplate(template) {
+        bodyUnsaved = true;
+        bodyLost = false;
+        const tR = await template();
+        const [, frontmatter, body] = /^(---\n[\s\S]*?\n---\n)?([\s\S]*)$/.exec(tR);
+
+        await sleep(FRONTMATTER_WRITE_MS);
+        contents.set(active.path, contents.get(active.path) + (frontmatter ?? ""));
+
+        await sleep(BODY_SAVE_MS);
+        if (!bodyLost) contents.set(active.path, contents.get(active.path) + body);
+        bodyUnsaved = false;
+        return tR;
+    }
+
     globalThis.app = {
         workspace: {
             getActiveFile() { return active; },
@@ -191,6 +303,14 @@ function installMockApp({ folders = {}, files = {}, activeFile } = {}) {
             },
             async create(path, content) {
                 created.push({ path, content });
+                contents.set(path, content);
+            },
+            async read(file) {
+                if (contents.has(file.path)) return contents.get(file.path);
+                // Notes born through tp.file.create_new are registered in
+                // `files` alone; they exist, with nothing scripted to read.
+                if (files[file.path]) return "";
+                throw new Error(`File not found: ${file.path}`);
             },
             // Registers the folder in `folders` so a following
             // getAbstractFileByPath finds it, the way Obsidian's would.
@@ -201,7 +321,23 @@ function installMockApp({ folders = {}, files = {}, activeFile } = {}) {
         },
         fileManager: {
             async renameFile(file, newPath) {
-                renames.push({ from: file.path, to: newPath });
+                const from = file.path;
+                renames.push({ from, to: newPath });
+                if (file === active && bodyUnsaved) bodyLost = true;
+
+                if (contents.has(from)) {
+                    contents.set(newPath, contents.get(from));
+                    contents.delete(from);
+                }
+                if (files[from]) {
+                    files[newPath] = files[from];
+                    delete files[from];
+                }
+                const slash = newPath.lastIndexOf("/");
+                file.path = newPath;
+                file.name = newPath.slice(slash + 1);
+                file.basename = file.name.replace(/\.md$/, "");
+                file.parent = { path: newPath.slice(0, slash) };
             },
             async processFrontMatter(file, fn) {
                 const entry = (files[file.path] ??= { frontmatter: {} });
@@ -217,7 +353,10 @@ function installMockApp({ folders = {}, files = {}, activeFile } = {}) {
             },
         },
     };
-    return { created, createdFolders, frontmatterEdits, renames, state, activeFile: active };
+    return {
+        created, createdFolders, frontmatterEdits, renames, state, activeFile: active,
+        insertTemplate, contentOf: (path) => contents.get(path),
+    };
 }
 
 module.exports = {

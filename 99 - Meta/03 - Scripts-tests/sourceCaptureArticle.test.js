@@ -16,10 +16,10 @@ test("Article: Microlink metadata fetch succeeds", async () => {
     const result = await sourceCaptureArticle(tp, helpers);
 
     assert.equal(result.noteTitle, "How To Take Smart Notes");
-    assert.match(result.yamlFields, /authors: "Sönke Ahrens"\n/);
-    assert.match(result.yamlFields, /url: "https:\/\/example\.com\/smart-notes"\n/);
-    assert.match(result.yamlFields, /publication: "CreateSpace"\n/);
-    assert.match(result.yamlFields, /publish_date: "2017-01-01"\n/);
+    assert.equal(result.fields.authors, "Sönke Ahrens");
+    assert.equal(result.fields.url, "https://example.com/smart-notes");
+    assert.equal(result.fields.publication, "CreateSpace");
+    assert.equal(result.fields.publish_date, "2017-01-01");
     assert.match(result.body, /\*\*Source:\*\* \[How To Take Smart Notes\]\(https:\/\/example\.com\/smart-notes\)/);
 });
 
@@ -33,9 +33,9 @@ test("Article: fetch fails -> manual fallback", async () => {
     const result = await sourceCaptureArticle(tp, helpers);
 
     assert.equal(result.noteTitle, "Fallback Title");
-    assert.match(result.yamlFields, /authors: "Some Author"\n/);
-    assert.match(result.yamlFields, /publication: "Some Site"\n/);
-    assert.match(result.yamlFields, /publish_date: "2020"\n/);
+    assert.equal(result.fields.authors, "Some Author");
+    assert.equal(result.fields.publication, "Some Site");
+    assert.equal(result.fields.publish_date, "2020");
 });
 
 test("Article: cancelling the URL prompt aborts capture", async () => {

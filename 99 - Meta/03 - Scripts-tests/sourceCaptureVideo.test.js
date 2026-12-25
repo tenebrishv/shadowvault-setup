@@ -14,10 +14,11 @@ test("Video: fully manual capture", async () => {
     const result = await sourceCaptureVideo(tp, helpers);
 
     assert.equal(result.noteTitle, "A Great Talk");
-    assert.match(result.yamlFields, /platform: "Vimeo"\n/);
-    assert.match(result.yamlFields, /channel: "Some Creator"\n/);
-    assert.match(result.yamlFields, /url: "https:\/\/vimeo\.com\/123"\n/);
-    assert.match(result.yamlFields, /released: "2023-05-01"\n/);
+    assert.equal(result.fields.platform, "Vimeo");
+    assert.equal(result.fields.channel, "Some Creator");
+    assert.equal(result.fields.url, "https://vimeo.com/123");
+    assert.equal(result.fields.released, "2023-05-01");
+    assert.equal(result.fields.watched, "YYYY-MM-DD");
     assert.match(result.body, /\*\*Platform:\*\* Vimeo/);
 });
 

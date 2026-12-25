@@ -14,8 +14,8 @@ test("Thought: fully manual capture", async () => {
     const result = await sourceCaptureThought(tp, helpers);
 
     assert.equal(result.noteTitle, "Does free will exist?");
-    assert.match(result.yamlFields, /context: "Reading about determinism"\n/);
-    assert.match(result.yamlFields, /led_here: "A podcast episode"\n/);
+    assert.equal(result.fields.context, "Reading about determinism");
+    assert.equal(result.fields.led_here, "A podcast episode");
     assert.match(result.body, /## Relevant Context\n\nReading about determinism/);
     assert.match(result.body, /## What Led Me Here\n\nA podcast episode/);
 });

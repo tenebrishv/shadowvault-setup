@@ -11,15 +11,16 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const orchestrator = require("../02 - Scripts/sourceCaptureOrchestrator.js");
-const helpers = require("../02 - Scripts/sourceCaptureHelpers.js");
 const { createMockTp, installMockNotice, installMockApp } = require("./_testUtils.js");
 
-// Builds a tp whose tp.user carries the real shared helpers plus a stub
+// Builds a tp whose tp.user carries the real shared scripts plus a stub
 // capturer standing in for whichever per-type module the registry names.
-function setup({ type, capture, activeFile } = {}) {
+// stubNotes and catalogueLookup are only checked for presence here; the capture
+// modules are what call them. `user` overrides any of this.
+function setup({ type, capture, activeFile, user: overrides = {} } = {}) {
     const notices = installMockNotice();
     const app = installMockApp({ activeFile });
-    const user = { sourceCaptureHelpers: helpers };
+    const user = { stubNotes: {}, catalogueLookup: {} };
 
     // Register the stub under every capturer name the registry knows, so the
     // orchestrator resolves it whichever type the test picks.
@@ -27,13 +28,21 @@ function setup({ type, capture, activeFile } = {}) {
         user[row.capturer] = async () => capture;
     }
 
-    const tp = createMockTp({ suggestions: [type], user });
+    const tp = createMockTp({ suggestions: [type], user: { ...user, ...overrides } });
     return { tp, notices, app };
+}
+
+// Runs a capture as the app does: Templater runs the template, writes what it
+// returned, and the deferred rename follows. Returns the assembled note.
+async function run({ tp, app }) {
+    const note = await app.insertTemplate(() => orchestrator(tp));
+    await orchestrator.pendingRename();
+    return note;
 }
 
 const CAPTURE = {
     noteTitle: "Atomic Habits",
-    yamlFields: 'authors: "James Clear"\n',
+    fields: { authors: "James Clear" },
     body: "## Notes\n\n- \n",
 };
 
@@ -95,10 +104,7 @@ test("typeRegistry hands out copies, so callers cannot mutate the registry", () 
 // --- dispatch + assembly ---
 
 test("assembles base frontmatter, the type's fields, and the body", async () => {
-    const { tp } = setup({ type: "Book", capture: CAPTURE });
-
-    const note = await orchestrator(tp);
-    await orchestrator.pendingRename();  // never leave a deferred rename running into the next test
+    const note = await run(setup({ type: "Book", capture: CAPTURE }));
 
     assert.match(note, /^---\ntags: source\/book\n/);
     assert.match(note, /type: source\n/);
@@ -108,9 +114,7 @@ test("assembles base frontmatter, the type's fields, and the body", async () => 
 });
 
 test("uses the registry's tag for the picked type", async () => {
-    const { tp } = setup({ type: "Thought", capture: CAPTURE });
-    const note = await orchestrator(tp);
-    await orchestrator.pendingRename();  // never leave a deferred rename running into the next test
+    const note = await run(setup({ type: "Thought", capture: CAPTURE }));
 
     assert.match(note, /tags: note\/thought\n/);
     assert.match(note, /type: thought\n/, "Thought is the one type that isn't a source");
@@ -119,8 +123,7 @@ test("uses the registry's tag for the picked type", async () => {
 test("renames the note to the type prefix plus the sanitized title", async () => {
     const { tp, app } = setup({ type: "Book", capture: CAPTURE });
 
-    await orchestrator(tp);
-    await orchestrator.pendingRename();
+    await run({ tp, app });
 
     assert.deepEqual(app.renames, [{
         from: "00 - Inbox/Untitled.md",
@@ -137,11 +140,62 @@ test("the rename is deferred until after the orchestrator returns", async () => 
     // contract, not an implementation detail.
     const { tp, app } = setup({ type: "Book", capture: CAPTURE });
 
-    await orchestrator(tp);
-    assert.deepEqual(app.renames, [], "renaming during the template run loses the body");
-
+    await app.insertTemplate(async () => {
+        const tR = await orchestrator(tp);
+        assert.deepEqual(app.renames, [], "renaming during the template run loses the body");
+        return tR;
+    });
     await orchestrator.pendingRename();
     assert.equal(app.renames.length, 1, "and it still happens once Templater is done");
+});
+
+test("the renamed note keeps its body", async () => {
+    // The 2.17.1 regression, checked by its result: whatever the rename's
+    // timing, the whole note has to be on disk under its new name.
+    const { tp, app } = setup({ type: "Book", capture: CAPTURE });
+
+    const note = await run({ tp, app });
+
+    assert.equal(app.contentOf("00 - Inbox/{ Atomic Habits.md"), note);
+    assert.equal(app.contentOf("00 - Inbox/Untitled.md"), undefined, "the note moved, it was not copied");
+});
+
+test("a failed read while waiting is retried, not taken as the end of the wait", async () => {
+    const { tp, app } = setup({ type: "Book", capture: CAPTURE });
+    const read = globalThis.app.vault.read;
+    let failures = 0;
+    globalThis.app.vault.read = async (file) => {
+        if (failures++ === 0) throw new Error("file is being written (mocked)");
+        return read(file);
+    };
+
+    const note = await run({ tp, app });
+
+    assert.equal(app.contentOf("00 - Inbox/{ Atomic Habits.md"), note);
+});
+
+test("a note that never lands on disk is still renamed, after five seconds", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const { tp, app } = setup({ type: "Book", capture: CAPTURE });
+    const elapse = async (ms) => {
+        for (let i = 0; i < ms; i += 50) {
+            t.mock.timers.tick(50);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+    };
+
+    await orchestrator(tp); // and nothing writes the result
+
+    await elapse(4900);
+    assert.deepEqual(app.renames, [], "still waiting for the body");
+    await elapse(200);
+    assert.equal(app.renames.length, 1);
+});
+
+test("a note with no body is renamed too", async () => {
+    const { tp, app } = setup({ type: "Book", capture: { ...CAPTURE, body: "" } });
+    await run({ tp, app });
+    assert.equal(app.renames.length, 1);
 });
 
 test("rename strips filename-illegal characters from the title", async () => {
@@ -150,8 +204,7 @@ test("rename strips filename-illegal characters from the title", async () => {
         capture: { ...CAPTURE, noteTitle: 'What?! A "Guide": part 1/2' },
     });
 
-    await orchestrator(tp);
-    await orchestrator.pendingRename();
+    await run({ tp, app });
 
     assert.equal(app.renames[0].to, "00 - Inbox/+ What! A Guide part 12.md");
 });
@@ -168,8 +221,7 @@ test("renames within the folder the note already lives in", async () => {
         },
     });
 
-    await orchestrator(tp);
-    await orchestrator.pendingRename();
+    await run({ tp, app });
 
     assert.equal(app.renames[0].to, "01 - Sources/Papers/& Atomic Habits.md");
 });
@@ -177,8 +229,7 @@ test("renames within the folder the note already lives in", async () => {
 test("skips the rename when the module returns no title", async () => {
     const { tp, app } = setup({ type: "Thought", capture: { ...CAPTURE, noteTitle: "" } });
 
-    const note = await orchestrator(tp);
-    await orchestrator.pendingRename();
+    const note = await run({ tp, app });
 
     assert.deepEqual(app.renames, [], "nothing to rename to");
     assert.ok(note.length > 0, "the note is still assembled");
@@ -189,8 +240,7 @@ test("skips the rename when the module returns no title", async () => {
 test("cancelling the type picker produces no note and no rename", async () => {
     const { tp, app, notices } = setup({ type: null, capture: CAPTURE });
 
-    const note = await orchestrator(tp);
-    await orchestrator.pendingRename();
+    const note = await run({ tp, app });
 
     assert.equal(note, "");
     assert.deepEqual(app.renames, []);
@@ -200,9 +250,34 @@ test("cancelling the type picker produces no note and no rename", async () => {
 test("a module returning null (user cancelled mid-capture) produces no note and no rename", async () => {
     const { tp, app } = setup({ type: "Book", capture: null });
 
-    const note = await orchestrator(tp);
-    await orchestrator.pendingRename();
+    const note = await run({ tp, app });
 
     assert.equal(note, "");
     assert.deepEqual(app.renames, []);
+});
+
+// --- scripts Templater has not loaded ---
+
+for (const missing of ["captureFrontmatter", "stubNotes", "catalogueLookup"]) {
+    test(`a vault without ${missing} loaded is told to reload, before any question`, async () => {
+        const { tp, app, notices } = setup({
+            type: "Book", capture: CAPTURE, user: { [missing]: undefined },
+        });
+
+        const note = await run({ tp, app });
+
+        assert.equal(note, "");
+        assert.deepEqual(tp._calls.suggestions, [], "no answer is asked for and then thrown away");
+        assert.equal(notices.length, 1);
+        assert.match(notices[0], new RegExp(`"${missing}" is not loaded.*Reload templates`));
+    });
+}
+
+test("a capture module that is not loaded gets the same notice", async () => {
+    const { tp, app, notices } = setup({
+        type: "Book", capture: CAPTURE, user: { sourceCaptureBook: undefined },
+    });
+
+    assert.equal(await run({ tp, app }), "");
+    assert.match(notices[0], /"sourceCaptureBook" is not loaded.*Reload templates/);
 });

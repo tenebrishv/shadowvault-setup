@@ -24,8 +24,16 @@ node --test
 
 These test the pure logic in each `sourceCapture<Type>.js` module — prompt
 sequencing, auto-fetch success/fallback branches, and the generated
-`yamlFields`/`body`/`noteTitle` strings — using mocked `tp`, `app`, `fetch`,
-and `Notice` (see `_testUtils.js`).
+`fields`/`body`/`noteTitle` — using mocked `tp`, `app`, `requestUrl`,
+and `Notice` (see `_testUtils.js`). The mocks behave like the app where it has
+mattered: every script is on `tp.user`, `suggester` throws on cancel when asked
+to, and `insertTemplate` writes a note's frontmatter before its body, so renaming
+too early loses the body as it does in Obsidian.
+
+`captureFrontmatter.test.js`, `stubNotes.test.js` and `catalogueLookup.test.js`
+cover the scripts the capture modules share. `badgeTable.test.js` runs the shared
+`badge-table` view and the `08 - Nexus/` DataviewJS blocks against a fake `dv`,
+and checks that every capture type resolves a creator and a published date.
 
 `sourceCaptureOrchestrator.test.js` covers the capture flow end to end: the
 type picker, registry dispatch, note assembly, and the rename. It drives the
@@ -59,8 +67,8 @@ and amount), not that the resulting dates are calendrically correct. Trust
 moment.js for that.
 
 `frontmatterSchema.test.js` is different in kind: rather than testing one
-module, it checks every frontmatter **producer** in the vault — all 25
-templates (read from `00 - Templates/` on disk), the `buildBaseYaml` helper,
+module, it checks every frontmatter **producer** in the vault — all the
+templates (read from `00 - Templates/` on disk), `captureFrontmatter.baseFields`,
 all 11 capture modules, and `METADATA.md`'s own field tables — against the
 single fixture in `_frontmatterSchema.js`. Read the header comment in that
 fixture before editing it: the `required` lists are deliberately

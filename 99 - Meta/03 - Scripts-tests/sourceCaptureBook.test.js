@@ -44,15 +44,15 @@ test("Book: ISBN lookup succeeds -> only asks for general_subject fallback and s
     assert.doesNotMatch(requested[0].init.headers["User-Agent"], /obsidian/i);
 
     assert.equal(result.noteTitle, "Thinking, Fast and Slow");
-    assert.match(result.yamlFields, /authors: "Daniel Kahneman"\n/);
+    assert.equal(result.fields.authors, "Daniel Kahneman");
     // #23: the Open Library page URL is derived on the auto-fetch path.
-    assert.match(result.yamlFields, /url: "https:\/\/openlibrary\.org\/books\/OL25049444M\/Thinking_Fast_and_Slow"\n/);
+    assert.equal(result.fields.url, "https://openlibrary.org/books/OL25049444M/Thinking_Fast_and_Slow");
     // #25: the free-text "October 25, 2011" is floored to a 4-digit year.
-    assert.match(result.yamlFields, /publish_date: "2011"\n/);
-    assert.match(result.yamlFields, /publisher: "Farrar, Straus and Giroux"\n/);
-    assert.match(result.yamlFields, /isbn: "9780374275631"\n/);
-    assert.match(result.yamlFields, /general_subject: "Psychology"\n/);
-    assert.match(result.yamlFields, /specific_subject: "Cognitive biases"\n/);
+    assert.equal(result.fields.publish_date, "2011");
+    assert.equal(result.fields.publisher, "Farrar, Straus and Giroux");
+    assert.equal(result.fields.isbn, "9780374275631");
+    assert.equal(result.fields.general_subject, "Psychology");
+    assert.equal(result.fields.specific_subject, "Cognitive biases");
     assert.match(result.body, /^> \[!meta\]- Metadata/); // no "# Title" heading for Book (matches existing behavior)
 });
 
@@ -69,8 +69,8 @@ test("Book: an ISBN Open Library doesn't know -> manual fallback", async () => {
     const result = await sourceCaptureBook(tp, helpers);
 
     assert.equal(result.noteTitle, "Some Book");
-    assert.match(result.yamlFields, /authors: "Some Author"\n/);
-    assert.match(result.yamlFields, /url: "https:\/\/example\.com\/book"\n/);
+    assert.equal(result.fields.authors, "Some Author");
+    assert.equal(result.fields.url, "https://example.com/book");
 });
 
 test("Book: no ISBN -> manual fallback for every field", async () => {
@@ -84,13 +84,13 @@ test("Book: no ISBN -> manual fallback for every field", async () => {
     const result = await sourceCaptureBook(tp, helpers);
 
     assert.equal(result.noteTitle, "Atomic Habits");
-    assert.match(result.yamlFields, /authors: "James Clear"\n/);
-    assert.match(result.yamlFields, /url: "https:\/\/openlibrary\.org\/works\/OL1W"\n/);
-    assert.match(result.yamlFields, /publish_date: "2018"\n/);
-    assert.match(result.yamlFields, /publisher: "Avery"\n/);
-    assert.match(result.yamlFields, /isbn:\n/); // empty, not quoted
-    assert.match(result.yamlFields, /general_subject: "Self-help"\n/);
-    assert.match(result.yamlFields, /specific_subject: "Habit formation"\n/);
+    assert.equal(result.fields.authors, "James Clear");
+    assert.equal(result.fields.url, "https://openlibrary.org/works/OL1W");
+    assert.equal(result.fields.publish_date, "2018");
+    assert.equal(result.fields.publisher, "Avery");
+    assert.equal(result.fields.isbn, "");
+    assert.equal(result.fields.general_subject, "Self-help");
+    assert.equal(result.fields.specific_subject, "Habit formation");
 });
 
 test("Book: cancelling the required title prompt aborts capture", async () => {

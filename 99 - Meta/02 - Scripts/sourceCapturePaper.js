@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Paper capture: DOI auto-fetch (CrossRef) with manual fallback.
- * Returns { noteTitle, yamlFields, body }, or null if cancelled.
+ * Returns { noteTitle, fields, body }, or null if cancelled.
  */
 module.exports = async function sourceCapturePaper(tp, helpers) {
-    const { requiredPrompt, optionalPrompt, datePrompt, yamlField, fetchWithFallback } = helpers;
+    const { requiredPrompt, optionalPrompt, datePrompt, fetchWithFallback } = helpers;
     const doi = await optionalPrompt(tp, "DOI (e.g. 10.1000/xyz123)");
 
     const data = await fetchWithFallback(tp, {
@@ -48,14 +48,15 @@ module.exports = async function sourceCapturePaper(tp, helpers) {
 
     const noteTitle = data.title;
 
-    let yamlFields = "";
-    yamlFields += yamlField("authors", data.authors);
-    yamlFields += yamlField("doi", data.doi);
-    yamlFields += yamlField("citekey", data.citekey);
-    yamlFields += yamlField("url", data.url);
-    yamlFields += yamlField("publish_date", data.publish_date);
-    yamlFields += yamlField("keywords", data.keywords);
-    yamlFields += yamlField("general_subject", data.general_subject);
+    const fields = {
+        authors: data.authors,
+        doi: data.doi,
+        citekey: data.citekey,
+        url: data.url,
+        publish_date: data.publish_date,
+        keywords: data.keywords,
+        general_subject: data.general_subject,
+    };
 
     let body = "> [!abstract]\n> " + (data.abstract || "") + "\n\n";
     body += "> [!hypothesis]\n> hypothesis::\n\n";
@@ -74,5 +75,5 @@ module.exports = async function sourceCapturePaper(tp, helpers) {
     body += "> [!context]\n> context::\n\n";
     body += "> [!significance]\n> significance::\n";
 
-    return { noteTitle, yamlFields, body };
+    return { noteTitle, fields, body };
 };
