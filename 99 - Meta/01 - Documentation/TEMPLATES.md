@@ -162,7 +162,7 @@ A sibling folder, `99 - Meta/03 - Scripts-tests/`, holds a Node-based unit test 
 
 ### Adding a new source type
 
-Two steps, no more:
+Three steps:
 
 1. Create `99 - Meta/02 - Scripts/sourceCapture<Type>.js` following the existing pattern (`async function(tp, helpers)` returning `{ noteTitle, fields, body }` or `null`). If it auto-fetches, build it on `helpers.fetchWithFallback`, or on `tp.user.catalogueLookup.lookup` when a search can return several matches, rather than hand-rolling the try/catch — that is what keeps the Notice wording and the fallback behaviour identical across types.
 2. Add **one row** to `TYPE_REGISTRY` in `sourceCaptureOrchestrator.js`:
@@ -170,6 +170,8 @@ Two steps, no more:
 ```js
 { name: "Podcast", icon: "🎧 Podcast", tag: "source/podcast", prefix: "%", folder: "01 - Sources/Podcasts", capturer: "sourceCapturePodcast" },
 ```
+
+3. Tell the dashboards which field holds its creator and publication date: an entry in `EXPECTED_FIELDS` in `badgeTable.test.js`, plus one in `FIELD_COLUMNS` in `99 - Meta/05 - Views/badge-table/view.js` if the type uses a field no other type does. The suite fails until this is done.
 
 `capturer` is the user-script name as a string; the orchestrator resolves it through `tp.user` at call time. `prefix` need not be unique — Video and YouTube deliberately share `+`, and share a `folder` to match. `folder` is the filing destination used by [Move Source Note](#filing-a-note-move-source-note), *not* by capture — capture always lands notes in `00 - Inbox`. Set it to `null` only for a type that isn't a source (currently just Thought); the test suite requires every row to state the field one way or the other, so a new type can't silently become unfileable.
 

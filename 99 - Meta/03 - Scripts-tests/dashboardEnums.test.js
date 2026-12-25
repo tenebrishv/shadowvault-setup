@@ -153,7 +153,7 @@ test("Dashboards: every enum literal in a query is a member of that enum", () =>
 // The shared badge view
 //
 // Read straight off the module rather than regex-parsed: view.js exports its
-// maps under a `typeof module` guard precisely so this file can. See its header.
+// maps when `dv` is undefined precisely so this file can. See its header.
 // ---------------------------------------------------------------------------
 
 const BADGE_MAPS = {

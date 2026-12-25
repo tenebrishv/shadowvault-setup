@@ -58,5 +58,6 @@ dv.view("99 - Meta/05 - Views/badge-table", {
 TABLE WITHOUT ID
   length(rows) AS "Total"
 FROM "00 - Inbox"
+WHERE !econtains(file.tags, "#processed")
 GROUP BY "All fleeting notes"
 ```

@@ -30,8 +30,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   periods** and returns every label, parent included. `parentLabel` and
   `resolveDailyAnchor` are gone and the returned names changed. **A periodic
   template you customised has to be ported.** The notes it produces are unchanged.
+- **The Sources dashboard needs Dataview's *Enable JavaScript Queries***, like the
+  Main and Inbox dashboards already did.
 
 ### Fixed
+- **The dashboards' Creator column is no longer blank for movies and episodes.** A
+  movie shows its director and an episode its series.
+- **Inbox counts agree.** Notes tagged `#processed` are left out of the Main
+  dashboard's Inbox table and the Inbox total, as they already were in the Inbox
+  table.
+- **Links to periodic notes show their type badge.** `growth-badges.css` still
+  looked for `daily`, a type no note has.
 - **Tweet capture: a backslash no longer breaks the note's frontmatter, and a tweet
   with line breaks stays inside its quote.**
 - **The release manifest describes the files that ship.** It hashed the maintainer's

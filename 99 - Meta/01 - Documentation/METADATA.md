@@ -121,7 +121,7 @@ These four fields — `growth`, `status`, `type`, and `period` — are the vault
 | periodic | 📆 Periodic |
 | entity | 🧩 Entity |
 
-If this mapping changes, update it here first, then propagate to `99 - Meta/05 - Views/badge-table/view.js`, the per-value rules in `.obsidian/snippets/frontmatter-display.css`, and `.obsidian/snippets/growth-badges.css`. Two guards keep the copies honest, in both directions: `dashboardEnums.test.js` (the view vs the tables above) and `propertyIconsEnums.test.js` (the panel per-value CSS vs the view). The `08 - Nexus/` dashboards hold no copy of their own — they render through the shared view.
+If this mapping changes, update it here first, then propagate to `99 - Meta/05 - Views/badge-table/view.js`, the per-value rules in `.obsidian/snippets/frontmatter-display.css`, and `.obsidian/snippets/growth-badges.css`. Two guards keep the copies honest, in both directions: `dashboardEnums.test.js` (the view vs the tables above) and `propertyIconsEnums.test.js` (the panel per-value CSS and the link-badge CSS vs the view). The `08 - Nexus/` dashboards hold no copy of their own — they render through the shared view. The view also resolves the Creator and Published columns, whose field depends on the source type; `badgeTable.test.js` fails if a type has no mapping.
 
 ---
 

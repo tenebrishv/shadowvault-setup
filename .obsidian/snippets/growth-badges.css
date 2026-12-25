@@ -9,7 +9,8 @@
  *
  * Canonical emoji mapping lives in:
  *   99 - Meta/01 - Documentation/METADATA.md#visual-badges
- * If that mapping changes, update it here first, then mirror the change here.
+ * If that mapping changes, update it there first, then mirror the change here.
+ * propertyIconsEnums.test.js fails if the two disagree.
  *
  * Toggle this snippet: Settings → Appearance → CSS snippets → growth-badges
  *
@@ -86,7 +87,7 @@ settings:
 .data-link-icon[data-link-type="fleeting"]::before   { content: "🌫️ "; }
 .data-link-icon[data-link-type="moc"]::before        { content: "🗺️ "; }
 .data-link-icon[data-link-type="thought"]::before    { content: "💭 "; }
-.data-link-icon[data-link-type="daily"]::before      { content: "📅 "; }
+.data-link-icon[data-link-type="periodic"]::before   { content: "📆 "; }
 .data-link-icon[data-link-type="entity"]::before     { content: "🧩 "; }
 
 /* ---------- growth + status combined (after) ----------

@@ -26,7 +26,10 @@ SORT length(rows) DESC
 
 ```dataviewjs
 dv.view("99 - Meta/05 - Views/badge-table", {
-  pages: dv.pages('"00 - Inbox"').sort(p => p.file.mtime, "desc").limit(20),
+  pages: dv.pages('"00 - Inbox"')
+    .where(p => !p.file.tags.includes("#processed"))
+    .sort(p => p.file.mtime, "desc")
+    .limit(20),
   columns: [
     "growth",
     "type",
@@ -95,22 +98,7 @@ dv.view("99 - Meta/05 - Views/badge-table", {
     .where(p => ["inbox", "processing", "active"].includes(p.status))
     .sort(p => p.created, "desc")
     .limit(20),
-  columns: [
-    "status",
-    // Coalesced because no creator field is common to all source types:
-    // authors (book/article/paper), channel (youtube/video), host (podcast),
-    // account (tweet), lecturer (lecture).
-    //
-    // Read off file.frontmatter, not the page directly: Article/YouTube/Video/
-    // Podcast write these keys BOTH in frontmatter and as inline `field::` in
-    // the source callout, and Dataview merges same-named inline and frontmatter
-    // fields into one array — so `p.channel` renders the channel twice, once as
-    // a string and once as a link.
-    ["Creator", p => { const f = p.file.frontmatter;
-      return f.authors ?? f.channel ?? f.host ?? f.account ?? f.lecturer; }],
-    ["Published", p => { const f = p.file.frontmatter;
-      return f.publish_date ?? f.released ?? f.date_given; }],
-  ],
+  columns: ["status", "creator", "published"],
 })
 ```
 
@@ -185,7 +173,7 @@ dv.view("99 - Meta/05 - Views/badge-table", {
   // in a merged list would crowd permanent notes out of their own queue.
   //
   // Folder-scoped, like the section above, and for the same reason: Source
-  // Capture writes `review:` onto EVERY captured note via buildBaseYaml, so an
+  // Capture writes `review:` onto EVERY captured note via captureFrontmatter, so an
   // unscoped query would surface every book and video ever captured.
   pages: dv.pages('"02 - Literature Notes"')
     .where(p => p.review && p.review <= dv.luxon.DateTime.now())
